@@ -11,7 +11,7 @@ carpeta se edita a mano.
 | `motor/version.json` | Qué versión es: commit de `wowsims/pages-deploy` (`despliegue`) y de `wowsims/forever` (`fuente`) | `scripts/actualizar-simulador.mjs` |
 | `datos.json` | Objetos, encantamientos, sufijos, consumibles, encuentros y qué puede llevar cada clase, recortados a lo que lee el motor | `scripts/actualizar-simulador.mjs` |
 | `variantes.json` | Rotaciones de WoWSims por rama de talentos (guerrero, mago, pícaro) y las builds del brujo (rotación, demonio y consumibles) | `scripts/actualizar-simulador.mjs` |
-| `bases/*.json` | Lo que la web de WoWSims le pide al motor con los ajustes por defecto de cada especialización de daño | A mano, desde la web de WoWSims (abajo) |
+| `bases/*.json` | Lo que la web de WoWSims le pide al motor con los ajustes por defecto de cada especialización de daño y de tanque | A mano, desde la web de WoWSims (abajo) |
 
 ## Actualizar el motor
 
@@ -35,5 +35,10 @@ WoWSims cambia sus ajustes por defecto):
 3. Quita `requestId` y `raid.parties[0].players[0].database`, y guárdalo sin espacios como `bases/<archivo>.json` (el nombre
    que usa `CLASSES` en `src/simulador.mjs`).
 
-Las once bases son: `druid_balance`, `druid_feralcat`, `hunter_dps`, `mage_dps`, `paladin_retribution`, `priest_dps`,
-`rogue_dps`, `shaman_elemental`, `shaman_enhancement`, `warlock_dps` y `warrior_dps`. Los sanadores y los tanques aún no tienen.
+Las once bases de daño son: `druid_balance`, `druid_feralcat`, `hunter_dps`, `mage_dps`, `paladin_retribution`, `priest_dps`,
+`rogue_dps`, `shaman_elemental`, `shaman_enhancement`, `warlock_dps` y `warrior_dps`. Las tres de tanque son `druid_feralbear`,
+`paladin_protection` y `warrior_protection` (páginas `druid/feralbear`, `paladin/protection` y `warrior/protection`): traen el
+tanque de la banda (`raid.tanks`) y la sanación que recibe (`healingModel`). Los sanadores aún no tienen.
+
+El jefe de «Jefe de banda» pega siempre lo del encuentro `Default/Raid Target` de `datos.json`, aunque la base traiga otra
+cosa: la del oso trae 7640 por golpe y las del guerrero y el paladín 6260. Así los tres tanques se miden contra el mismo jefe.

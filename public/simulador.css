@@ -80,3 +80,12 @@ details.more[open] summary{margin-bottom:6px}
   .gear-list li{grid-template-columns:96px minmax(0,1fr)}
   .results-table th,.results-table td{padding:8px 6px}
 }
+/* A tank's four numbers do not fit side by side on a phone: one block per situation, each number on its own line. */
+@media (max-width:560px){
+  .results-table.tank,.results-table.tank tbody{display:block}
+  .results-table.tank thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .results-table.tank tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}
+  .results-table.tank th[scope=row]{display:block;min-width:0;padding:0 0 6px;border:0}
+  .results-table.tank td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:3px 0;border:0}
+  .results-table.tank td::before{content:attr(data-label);color:var(--muted);font-size:13px;text-align:left}
+}
