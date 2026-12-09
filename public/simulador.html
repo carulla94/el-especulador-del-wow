@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f0c08">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Simulador · El Especulador del WoW</title>
+  <meta name="description" content="Simulador de la hermandad para WoW Forever: cuánto daño haces contra un jefe, adds o grupos de enemigos, y qué te conviene ponerte de lo que llevas en las bolsas.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/hermandad.css">
+  <link rel="stylesheet" href="/simulador.css">
+  <script type="module" src="/simulador.js"></script>
+</head>
+<body>
+<div class="shell">
+  <a class="skip" href="#main">Ir al contenido</a>
+  <header class="top">
+    <a class="brand" href="/hermandad" aria-label="El Especulador del WoW, inicio">
+      <svg viewBox="0 0 80 92" aria-hidden="true"><path d="M40 3 72 17v30c0 17-18 31-32 40C26 78 8 64 8 47V17Z" fill="#17344f" stroke="#ceaa64" stroke-width="3"/><path d="m25 51 15-29 15 29M31 43h18M28 59h24M40 58v11" fill="none" stroke="#e8c77f" stroke-width="3"/></svg>
+      <span><strong>El Especulador</strong><small>del WoW · Forever</small></span>
+    </a>
+    <nav class="tabs" aria-label="Secciones">
+      <a href="/hermandad">Panel</a>
+      <a href="/simulador" class="active" aria-current="page">Simulador</a>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <div class="screen sim">
+      <div class="sim-intro">
+        <p class="eyebrow">WOW FOREVER · SIMULADOR DE LA HERMANDAD</p>
+        <h1>¿Cuánto daño haces y qué te conviene ponerte?</h1>
+        <p class="lead">Pega tu personaje y el simulador lo prueba miles de veces contra un jefe de banda, un jefe que obliga a moverse, adds, un grupo de mazmorra o muchos enemigos. Todo se calcula en tu navegador: no se envía nada a ningún sitio.</p>
+      </div>
+
+      <section class="card sim-step" aria-labelledby="step1-title">
+        <h2 id="step1-title"><span class="step-number" aria-hidden="true">1</span>Tu personaje</h2>
+        <ol class="how">
+          <li>Instala el addon <strong>WoWSims Exporter</strong> desde la app de CurseForge, en WoW Forever.</li>
+          <li>En el juego escribe <code>/wse</code>, pincha en el texto de su ventana y cópialo con Ctrl+A y Ctrl+C.</li>
+          <li>Pégalo aquí con Ctrl+V:</li>
+        </ol>
+        <label class="sr-only" for="export-text">Texto del addon WoWSims Exporter</label>
+        <textarea id="export-text" rows="5" spellcheck="false" autocomplete="off" placeholder="{&quot;class&quot;:&quot;warrior&quot;, &quot;gear&quot;: …}"></textarea>
+        <div class="row">
+          <button id="read" class="button primary" type="button">Leer mi personaje</button>
+          <button id="example" class="button subtle small" type="button">Probar con un personaje de ejemplo</button>
+        </div>
+        <p id="read-feedback" class="feedback" role="alert" aria-live="polite"></p>
+        <div id="character" class="character" hidden>
+          <div class="character-head">
+            <div>
+              <h3 id="character-title"></h3>
+              <p id="character-sub" class="muted"></p>
+            </div>
+            <p id="character-rotation" class="rotation"></p>
+          </div>
+          <ul id="character-warnings" class="warnings"></ul>
+          <p id="character-unsupported" class="unsupported" hidden></p>
+          <ul id="gear" class="gear-list" aria-label="Equipo puesto"></ul>
+        </div>
+      </section>
+
+      <section id="step2" class="card sim-step" aria-labelledby="step2-title" hidden>
+        <h2 id="step2-title"><span class="step-number" aria-hidden="true">2</span>¿Cuánto daño haces?</h2>
+        <fieldset class="situations">
+          <legend>Contra qué</legend>
+          <div id="situations" class="situation-grid"></div>
+        </fieldset>
+        <div class="options">
+          <label class="check"><input id="opt-buffs" type="checkbox" checked> Con los buffs y debuffs de una banda</label>
+          <label class="check"><input id="opt-consumables" type="checkbox" checked> Con consumibles (frasco, elixires, comida, pociones…)</label>
+          <label class="inline-select">Precisión
+            <select id="precision">
+              <option value="1000">Rápida</option>
+              <option value="3000" selected>Normal</option>
+              <option value="10000">Muy precisa (tarda más)</option>
+            </select>
+          </label>
+        </div>
+        <button id="run" class="button primary" type="button">Calcular mi daño</button>
+        <div id="run-progress" class="progress" hidden>
+          <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de la simulación"><span></span></div>
+          <p class="progress-text muted" aria-live="polite"></p>
+        </div>
+        <p id="run-feedback" class="feedback" role="alert" aria-live="polite"></p>
+        <div id="results" hidden>
+          <div class="table-scroll">
+            <table class="results-table">
+              <thead><tr><th scope="col">Situación</th><th scope="col" class="num">Daño por segundo</th><th scope="col" class="num">Margen</th><th scope="col" class="bar-col"><span class="sr-only">Comparación</span></th></tr></thead>
+              <tbody id="results-body"></tbody>
+            </table>
+          </div>
+          <p id="results-note" class="small-print muted"></p>
+        </div>
+      </section>
+
+      <section id="step3" class="card sim-step" aria-labelledby="step3-title" hidden>
+        <h2 id="step3-title"><span class="step-number" aria-hidden="true">3</span>¿Qué me pongo?</h2>
+        <p class="lead">En la ventana de <code>/wse</code> pulsa <strong>«Batch: Export Bag Items»</strong>, copia el texto y pégalo aquí. El simulador prueba cada objeto de tus bolsas en su hueco y te dice cuáles te suben el daño.</p>
+        <label class="sr-only" for="bags-text">Objetos de las bolsas</label>
+        <textarea id="bags-text" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;items&quot;: …}"></textarea>
+        <div class="row">
+          <label class="inline-select">Para
+            <select id="gear-situation"></select>
+          </label>
+          <button id="gear-run" class="button primary" type="button">Probar lo de mis bolsas</button>
+        </div>
+        <div id="gear-progress" class="progress" hidden>
+          <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de la prueba de equipo"><span></span></div>
+          <p class="progress-text muted" aria-live="polite"></p>
+        </div>
+        <p id="gear-feedback" class="feedback" role="alert" aria-live="polite"></p>
+        <div id="gear-results" class="gear-results" hidden></div>
+      </section>
+
+      <p class="small-print muted sim-credits">Los cálculos los hace el motor de <a href="https://wowsims.com/forever" target="_blank" rel="noopener noreferrer">WoWSims Forever</a> (código abierto, licencia MIT), versión <span id="engine-version">…</span>, con la rotación, los buffs y los consumibles que WoWSims propone para tu rama de talentos. Lo que pegas se guarda solo en este navegador.</p>
+    </div>
+  </main>
+</div>
+</body>
+</html>

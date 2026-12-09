@@ -616,7 +616,7 @@ test("the worker serves the panel, its module and the rules without a session, a
 test("the build copies src/especular.mjs byte for byte to public/especular.js, a standalone module", t => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "hermandad-build-"));
   t.after(() => fs.rmSync(work, {recursive: true, force: true}));
-  for (const file of ["scripts/prepare-downloads.mjs", "src/especular.mjs", ...["sincronizar.py", "SINCRONIZAR.cmd", "LEEME.md", "hermandad.py", "HERMANDAD.cmd"].map(n => "pc_sync/" + n),
+  for (const file of ["scripts/prepare-downloads.mjs", "src/especular.mjs", "src/simulador.mjs", ...["sincronizar.py", "SINCRONIZAR.cmd", "LEEME.md", "hermandad.py", "HERMANDAD.cmd"].map(n => "pc_sync/" + n),
     ...fs.readdirSync(path.join(root, "addon/EspeculadorBridge")).map(n => "addon/EspeculadorBridge/" + n)]) {
     fs.mkdirSync(path.dirname(path.join(work, file)), {recursive: true});
     fs.copyFileSync(path.join(root, file), path.join(work, file));
@@ -627,6 +627,11 @@ test("the build copies src/especular.mjs byte for byte to public/especular.js, a
   assert.ok(copy.equals(fs.readFileSync(path.join(root, "src/especular.mjs"))));
   assert.doesNotMatch(copy.toString("utf8"), /^\s*import\s|\bimport\(|\brequire\(/m, "the rules import nothing, so the copy runs alone in the browser");
   assert.match(read(".gitignore"), /^public\/especular\.js$/m, "the generated copy is never committed");
+  // The simulator's logic is copied the same way, for the same reasons.
+  const simulator = fs.readFileSync(path.join(work, "public/simulador-core.js"));
+  assert.ok(simulator.equals(fs.readFileSync(path.join(root, "src/simulador.mjs"))));
+  assert.doesNotMatch(simulator.toString("utf8"), /^\s*import\s|\bimport\(|\brequire\(/m);
+  assert.match(read(".gitignore"), /^public\/simulador-core\.js$/m);
 });
 
 // ---- against the real GuildMarket ------------------------------------------------------------------------------------

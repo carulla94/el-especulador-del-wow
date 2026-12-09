@@ -9,6 +9,7 @@ playwright-report/
 test-results/
 public/downloads/*.zip
 public/especular.js
+public/simulador-core.js
 __pycache__/
 *.pyc
 *.sqlite3

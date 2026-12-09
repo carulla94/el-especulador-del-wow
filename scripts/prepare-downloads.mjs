@@ -28,4 +28,6 @@ fs.writeFileSync(path.join(destination,"EspeculadorBridge.zip"),zip(addonFiles.m
 // The guild panel (public/hermandad.js) loads the market rules as /especular.js: a byte-for-byte copy of
 // src/especular.mjs made here, so the rules keep a single source. public/especular.js is ignored by Git.
 fs.copyFileSync(path.join(root,"src/especular.mjs"),path.join(root,"public/especular.js"));
-console.log("Descargas preparadas: sincronizador del PC, puente de Auctioneer y reglas del panel de la hermandad.");
+// The simulator page (public/simulador.js) loads its logic as /simulador-core.js, copied the same way from src/simulador.mjs.
+fs.copyFileSync(path.join(root,"src/simulador.mjs"),path.join(root,"public/simulador-core.js"));
+console.log("Descargas preparadas: sincronizador del PC, puente de Auctioneer y reglas del panel y del simulador.");

@@ -1,0 +1,39 @@
+# Motor del simulador
+
+La página `/simulador` no simula nada por su cuenta: usa el motor de [WoWSims Forever](https://github.com/wowsims/forever)
+(licencia MIT, ver `motor/LICENSE.txt`), el mismo que corre en <https://wowsims.com/forever>, dentro del navegador de cada
+uno. Aquí está una copia fija de ese motor y los datos que la página necesita para pedirle simulaciones. Nada de esta
+carpeta se edita a mano.
+
+| Archivo | Qué es | De dónde sale |
+| --- | --- | --- |
+| `motor/lib.wasm.gz`, `motor/sim_worker.js` | El motor (Go compilado a WebAssembly) y su worker, tal cual los publica WoWSims | `scripts/actualizar-simulador.mjs` |
+| `motor/version.json` | Qué versión es: commit de `wowsims/pages-deploy` (`despliegue`) y de `wowsims/forever` (`fuente`) | `scripts/actualizar-simulador.mjs` |
+| `datos.json` | Objetos, encantamientos, sufijos, consumibles, encuentros y qué puede llevar cada clase, recortados a lo que lee el motor | `scripts/actualizar-simulador.mjs` |
+| `variantes.json` | Rotaciones de WoWSims por rama de talentos (guerrero, mago, pícaro) y las builds del brujo (rotación, demonio y consumibles) | `scripts/actualizar-simulador.mjs` |
+| `bases/*.json` | Lo que la web de WoWSims le pide al motor con los ajustes por defecto de cada especialización de daño | A mano, desde la web de WoWSims (abajo) |
+
+## Actualizar el motor
+
+```text
+node scripts/actualizar-simulador.mjs <commit de wowsims/pages-deploy>
+```
+
+El commit sale de <https://github.com/wowsims/pages-deploy/commits/main/forever>. Sin argumento vuelve a bajar la versión de
+`motor/version.json`. Después: `npm test`, probar `/simulador` con `npm run dev` y subir los archivos que cambien. La
+página pide cada archivo con la versión del motor (`?v=`), así que el navegador no mezcla versiones.
+
+## Actualizar las bases
+
+Cada base es la exportación «CLI» de la web de WoWSims para una especialización, con sus ajustes por defecto: rotación ya
+construida, buffs, debuffs, consumibles y opciones de la clase. Para rehacer una (por ejemplo tras actualizar el motor, si
+WoWSims cambia sus ajustes por defecto):
+
+1. Abre la especialización en la web, por ejemplo <https://wowsims.com/forever/warrior/dps/>, y pulsa **Restore Defaults** si
+   la has tocado antes.
+2. **Export → CLI**, copia el texto.
+3. Quita `requestId` y `raid.parties[0].players[0].database`, y guárdalo sin espacios como `bases/<archivo>.json` (el nombre
+   que usa `CLASSES` en `src/simulador.mjs`).
+
+Las once bases son: `druid_balance`, `druid_feralcat`, `hunter_dps`, `mage_dps`, `paladin_retribution`, `priest_dps`,
+`rogue_dps`, `shaman_elemental`, `shaman_enhancement`, `warlock_dps` y `warrior_dps`. Los sanadores y los tanques aún no tienen.
