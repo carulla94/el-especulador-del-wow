@@ -351,6 +351,32 @@ export function readResult(answer) {
   return {dps: dps.avg, stdev: dps.stdev ?? 0, iterations, margin: 1.96 * (dps.stdev ?? 0) / Math.sqrt(iterations)};
 }
 
+/** Fights per engine request. One simulation goes to the engine as chunks of this size, so every worker takes part in
+ * it. The size does not depend on the device: the same simulation gives the same number on any of them. */
+export const CHUNK_ITERATIONS = 500;
+
+/** The simOptions of each chunk of a simulation: its fights shared out as evenly as possible, each chunk with its own
+ * seed (the simulation's plus the chunk's index). Two simulations with the same seed and fights get the same chunks, so
+ * comparing them still compares the same fights. */
+export function splitRuns(simOptions, size = CHUNK_ITERATIONS) {
+  const total = Math.max(1, Math.round(Number(simOptions.iterations) || 1));
+  const count = Math.ceil(total / size);
+  const seed = Number(simOptions.randomSeed) || 0;
+  return Array.from({length: count}, (_, index) => ({...simOptions,
+    iterations: Math.floor(total / count) + (index < total % count ? 1 : 0), randomSeed: String(seed + index)}));
+}
+
+/** The chunks' results (readResult) as one: the mean and spread of all their fights together, and its 95 % margin. */
+export function combineResults(parts) {
+  const failed = parts.find(part => part.error);
+  if (failed) return {error: failed.error};
+  const iterations = parts.reduce((sum, part) => sum + part.iterations, 0);
+  const dps = parts.reduce((sum, part) => sum + part.iterations * part.dps, 0) / iterations;
+  const square = parts.reduce((sum, part) => sum + part.iterations * (part.stdev ** 2 + part.dps ** 2), 0) / iterations;
+  const stdev = Math.sqrt(Math.max(0, square - dps ** 2));
+  return {dps, stdev, iterations, margin: 1.96 * stdev / Math.sqrt(iterations)};
+}
+
 /** The swaps to try for «¿Qué me pongo?»: each bag item in each slot the character may wear it in, with the gear it
  * leaves. A two-hander empties the off hand; nothing goes in the off hand while a two-hander is in the main hand, and a
  * unique item already worn in the other slot is not tried twice. */

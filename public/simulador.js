@@ -3,13 +3,16 @@
  *
  * The engine is WoWSims Forever's own worker (public/sim/motor/), driven with the messages the WoWSims site sends it:
  * the page compiles lib.wasm once, hands the module to each worker when it asks (wasmModuleRequest), names it (setID) and
- * then sends raidSimJson requests, one at a time per worker. The pasted texts and item names only reach the DOM through
- * textContent. Every /sim/ file is fetched with the engine version as its query, so the browser may keep it. */
+ * then sends raidSimJson requests, one at a time per worker. Each simulation goes as chunks (S.splitRuns) that all the
+ * workers share, and its result is put back together (S.combineResults). The pasted texts and item names only reach the
+ * DOM through textContent. Every /sim/ file is fetched with the engine version as its query, so the browser may keep it. */
 import * as S from "/simulador-core.js";
 
 const $ = selector => document.querySelector(selector);
 const STORAGE_KEY = "simulador.v1";
 const SEED = 20261209;
+// «¿Qué me pongo?» confirms with other fights than those of its first pass, which chose what to confirm.
+const CONFIRM_SEED = SEED + 1000;
 const GEAR_ITERATIONS = 1500, GEAR_CONFIRM_ITERATIONS = 5000, GEAR_CONFIRM_TOP = 6;
 const ITEM_URL = "https://www.wowhead.com/forever/es/item=";
 const ROLE_PLURAL = {sanador: "sanadores", tanque: "tanques"};
@@ -68,8 +71,11 @@ class Engine {
     this.ready ??= (async () => {
       onStatus?.("Descargando el motor de simulación (6 MB, solo la primera vez)…");
       const response = await fetch(versioned("/sim/motor/lib.wasm.gz"));
-      if (!response.ok || !response.body) throw new Error(`No se ha podido descargar el motor (HTTP ${response.status}).`);
-      const bytes = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      if (!response.ok) throw new Error(`No se ha podido descargar el motor (HTTP ${response.status}).`);
+      const raw = new Uint8Array(await response.arrayBuffer());
+      // Inflated here unless a server already undid the gzip on the way (then it starts as WebAssembly, not as gzip).
+      const bytes = raw[0] === 0x1f && raw[1] === 0x8b
+        ? await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer() : raw;
       onStatus?.("Preparando el motor…");
       this.module = await WebAssembly.compile(bytes);
       this.workers = await Promise.all(Array.from({length: this.size}, (_, index) => this.spawn(index)));
@@ -220,6 +226,16 @@ function requestFor(base, situation, {gear, iterations, seed = SEED}) {
   return S.buildRequest({base, baseName: spec.base, variant, character, situation, data: state.data, gear, options, iterations, seed});
 }
 
+/** One simulation, shared out among the workers in chunks. onChunk gets the fights of each chunk as it finishes. */
+async function simulate(request, onChunk) {
+  const results = await Promise.all(S.splitRuns(request.simOptions).map(async simOptions => {
+    const result = S.readResult(await state.engine.run({...request, simOptions}));
+    onChunk?.(simOptions.iterations);
+    return result;
+  }));
+  return S.combineResults(results);
+}
+
 async function runDps() {
   const feedback = $("#run-feedback");
   feedback.textContent = "";
@@ -234,13 +250,14 @@ async function runDps() {
     await state.engine.start(text => progress("run", 0, chosen.length, text));
     const base = await getBase(state.spec.base);
     const rows = [];
-    let done = 0;
-    progress("run", 0, chosen.length, `Simulando 0 de ${chosen.length} situaciones…`);
+    // The bar follows the fights done; the text, the situations finished.
+    let done = 0, fought = 0;
+    const step = () => progress("run", fought, chosen.length * iterations, `Simulando ${done} de ${chosen.length} situaciones…`);
+    step();
     await Promise.all(chosen.map(async (situation, index) => {
-      const answer = await state.engine.run(requestFor(base, situation, {iterations}));
-      rows[index] = {situation, ...S.readResult(answer)};
+      rows[index] = {situation, ...await simulate(requestFor(base, situation, {iterations}), fights => { fought += fights; step(); })};
       done++;
-      progress("run", done, chosen.length, `Simulando ${done} de ${chosen.length} situaciones…`);
+      step();
       renderResults(rows.filter(Boolean), iterations);
     }));
     progress("run", 1, 1, `Hecho en ${decimal0.format((performance.now() - started) / 1000)} s.`);
@@ -284,14 +301,19 @@ async function runGear() {
   setBusy(true);
   const started = performance.now();
   try {
+    // Simulations planned and finished (the text), and their fights (the bar): both are known for sure after the first pass.
     let total = 1 + swaps.length + 1 + Math.min(GEAR_CONFIRM_TOP, swaps.length) + 1;
-    let done = 0;
-    const step = text => progress("gear", done, total, text);
+    let fights = (1 + swaps.length) * GEAR_ITERATIONS + (Math.min(GEAR_CONFIRM_TOP, swaps.length) + 2) * GEAR_CONFIRM_ITERATIONS;
+    let done = 0, fought = 0;
+    const step = text => progress("gear", fought, fights, text);
     step("Preparando…");
     await state.engine.start(step);
     const base = await getBase(spec.base);
-    const sim = async (gear, iterations, label) => {
-      const result = S.readResult(await state.engine.run(requestFor(base, situation, {gear, iterations})));
+    const sim = async (gear, iterations, label, seed = SEED) => {
+      const result = await simulate(requestFor(base, situation, {gear, iterations, seed}), chunk => {
+        fought += chunk;
+        step(`${label}: ${done} de ${total}…`);
+      });
       done++;
       step(`${label}: ${done} de ${total}…`);
       if (result.error) throw new Error(result.error);
@@ -308,9 +330,10 @@ async function runGear() {
     let baseline = first;
     if (top.length) {
       total = done + 1 + top.length + 1;
+      fights = fought + (top.length + 2) * GEAR_CONFIRM_ITERATIONS;
       step(`Confirmando los ${top.length + 1} mejores con más combates: ${done} de ${total}…`);
-      const [again, ...confirmed] = await Promise.all([sim(character.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores"),
-        ...top.map(swap => sim(swap.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores"))]);
+      const [again, ...confirmed] = await Promise.all([sim(character.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores", CONFIRM_SEED),
+        ...top.map(swap => sim(swap.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores", CONFIRM_SEED))]);
       baseline = again;
       top.forEach((swap, index) => { swap.dps = confirmed[index].dps; swap.gain = confirmed[index].dps - baseline.dps; swap.confirmed = true; });
       ranked.sort((a, b) => b.gain - a.gain);
@@ -319,7 +342,7 @@ async function runGear() {
     let together = null;
     if (best.chosen.length > 1) {
       step("Probando la mejor combinación…");
-      together = await sim(best.gear, GEAR_CONFIRM_ITERATIONS, "Probando la mejor combinación");
+      together = await sim(best.gear, GEAR_CONFIRM_ITERATIONS, "Probando la mejor combinación", CONFIRM_SEED);
     }
     renderGear({situation, baseline, ranked, best, together});
     progress("gear", 1, 1, `Hecho en ${decimal0.format((performance.now() - started) / 1000)} s.`);

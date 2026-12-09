@@ -72,6 +72,20 @@ test("the engine sims every spec in every situation from what the page builds", 
   }
 });
 
+test("a simulation in chunks agrees with one run of as many fights", async () => {
+  const sim = await startEngine();
+  const base = readJson("public/sim/bases/warrior_dps.json");
+  const character = S.parseExport(exportOf("warrior_dps"), data);
+  const request = S.buildRequest({base, baseName: "warrior_dps", variant: variants.warrior.fury, character, situation: S.SITUATIONS[0], data, iterations: 300, seed: 3});
+  const whole = await sim(request);
+  const parts = [];
+  for (const simOptions of S.splitRuns(request.simOptions, 100)) parts.push(await sim({...request, simOptions}));
+  const split = S.combineResults(parts);
+  assert.equal(split.iterations, 300);
+  assert.ok(Math.abs(split.dps - whole.dps) < 2 * Math.hypot(split.margin, whole.margin), `${split.dps} against ${whole.dps}`);
+  assert.ok(Math.abs(split.stdev / whole.stdev - 1) < 0.25, `${split.stdev} against ${whole.stdev}`);
+});
+
 test("without buffs and consumables the same character deals less", async () => {
   const sim = await startEngine();
   const base = readJson("public/sim/bases/warrior_dps.json");

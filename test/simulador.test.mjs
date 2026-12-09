@@ -180,6 +180,28 @@ test("the engine's answer is read with its 95 % margin", () => {
   assert.match(S.readResult("{}").error, /daño/);
 });
 
+test("a simulation goes in chunks of a fixed size with seeds of their own, and their results add up as one", () => {
+  const chunks = S.splitRuns({iterations: 3000, randomSeed: "20261209", debugFirstIteration: false});
+  assert.deepEqual(chunks.map(chunk => chunk.iterations), [500, 500, 500, 500, 500, 500]);
+  assert.deepEqual(chunks.map(chunk => chunk.randomSeed), ["20261209", "20261210", "20261211", "20261212", "20261213", "20261214"]);
+  assert.equal(chunks[5].debugFirstIteration, false);
+  assert.deepEqual(S.splitRuns({iterations: 1001, randomSeed: "7"}).map(chunk => chunk.iterations), [334, 334, 333]);
+  assert.deepEqual(S.splitRuns({iterations: 20, randomSeed: "5"}), [{iterations: 20, randomSeed: "5"}]);
+  // Two chunks of known fights: together, the mean and spread of all ten fights.
+  const describe = values => {
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    return {dps: mean, stdev: Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length), iterations: values.length};
+  };
+  const fights = [[900, 1000, 1100, 1000], [1200, 800, 1000, 1000, 1050, 950]];
+  const whole = describe(fights.flat());
+  const combined = S.combineResults(fights.map(describe));
+  assert.equal(combined.iterations, 10);
+  assert.ok(Math.abs(combined.dps - whole.dps) < 1e-9);
+  assert.ok(Math.abs(combined.stdev - whole.stdev) < 1e-9);
+  assert.ok(Math.abs(combined.margin - 1.96 * whole.stdev / Math.sqrt(10)) < 1e-9);
+  assert.equal(S.combineResults([...fights.map(describe), {error: "boom"}]).error, "boom");
+});
+
 test("the bag export is read without repeats", () => {
   assert.deepEqual(S.parseBags('{"items":[{"id":647,"enchant":1900},{"id":647,"enchant":1900},null,{"id":19107},{"id":0}]}'),
     [{id: 647, enchant: 1900}, {id: 19107}]);
