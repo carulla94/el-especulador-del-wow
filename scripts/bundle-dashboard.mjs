@@ -27,6 +27,9 @@ const assets={};
 function include(directory,relative=""){
   for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
     const next=path.join(directory,entry.name), key=relative+"/"+entry.name;
+    // The simulator's engine (public/sim/, over 9 MB) would not fit in a Worker script: this edition goes without it,
+    // and its /simulador page says it could not load.
+    if(key==="/sim")continue;
     if(entry.isDirectory())include(next,key);
     else assets[key]={type:types[path.extname(entry.name)]||"application/octet-stream",body:fs.readFileSync(next).toString("base64")};
   }

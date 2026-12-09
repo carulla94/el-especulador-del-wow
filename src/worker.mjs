@@ -13,6 +13,8 @@ const SESSION_SECONDS = 8 * 3600;
 const MAX_BODY = 16 * 1024 * 1024;
 const encoder = new TextEncoder();
 const stamp = () => new Date().toISOString();
+const SIMULATOR_ASSETS = new Set(["/simulador", "/simulador.html", "/simulador.js", "/simulador.css", "/simulador-core.js"]);
+const SIMULATOR_FILE = /^\/sim\/(?:motor\/(?:lib\.wasm\.gz|sim_worker\.js|version\.json|LICENSE\.txt)|datos\.json|variantes\.json|bases\/[a-z_]+\.json)$/;
 
 export function json(data, status = 200, extra = {}) {
   return new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store", ...extra}});
@@ -66,14 +68,15 @@ export async function readSession(request, env, nowMs = Date.now()) {
     return {value, csrf:await sign("csrf:"+value,env)};
   } catch { return null; }
 }
-function secure(response) {
+// wasm: the simulator's page and engine worker compile WebAssembly, which CSP only allows with 'wasm-unsafe-eval'.
+function secure(response, {wasm = false, cache = "private, no-store"} = {}) {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "same-origin");
   headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
-  headers.set("Cache-Control", "private, no-store");
-  headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  headers.set("Cache-Control", cache);
+  headers.set("Content-Security-Policy", `default-src 'self'; script-src 'self'${wasm ? " 'wasm-unsafe-eval'" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   return new Response(response.body, {status:response.status, statusText:response.statusText, headers});
 }
@@ -114,6 +117,14 @@ export default {
         if (path === "/login") url.pathname = "/login.html";
         if (path === "/hermandad") url.pathname = "/hermandad.html";
         return secure(await env.ASSETS.fetch(new Request(url,request)));
+      }
+      // The simulator (/simulador) is public too: it runs in the browser and holds no guild data. Its engine files in
+      // public/sim/ are asked for with the engine version as ?v=, so those copies never change and the browser keeps them.
+      if (request.method === "GET" && (SIMULATOR_ASSETS.has(path) || SIMULATOR_FILE.test(path))) {
+        const versioned = path.startsWith("/sim/") && path !== "/sim/motor/version.json" && url.searchParams.has("v");
+        if (path === "/simulador") url.pathname = "/simulador.html";
+        url.search = "";
+        return secure(await env.ASSETS.fetch(new Request(url,request)), {wasm: true, cache: versioned ? "private, max-age=31536000, immutable" : undefined});
       }
       if (setupIssue) return secure(path.startsWith("/api/") ? json({error:configurationError(setupIssue)},503) : Response.redirect(url.origin+"/login",302));
       // Guild market: own member keys, cookie and CSRF in the GuildMarket Durable Object; never forwarded to Portfolio.

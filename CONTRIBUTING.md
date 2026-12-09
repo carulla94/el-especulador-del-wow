@@ -63,6 +63,9 @@ No publiques con `npm run deploy` sin revisar destino, bindings y migraciones; s
 | `src/especular.mjs` | Reglas «Especular v1» (chollos, flips, balances, días de la semana), gemelas del `Spec.lua` del addon. La construcción la copia a `public/especular.js`. |
 | `test-vectors/` | Contrato compartido con el addon (`especular-v1.json`); no se edita: un cambio de reglas va en un archivo `-v2` nuevo. |
 | `public/hermandad.*` | Panel de la hermandad (`/hermandad`): página, estilos y JavaScript con gráficos SVG propios. |
+| `src/simulador.mjs` | Simulador (`/simulador`): lee el texto del addon WoWSims Exporter y arma las peticiones al motor de WoWSims Forever. La construcción la copia a `public/simulador-core.js`. |
+| `public/simulador.*` | Página del simulador: los workers del motor (simulan en el navegador de cada uno) y la pantalla. |
+| `public/sim/` | Copia fija del motor de WoWSims Forever (MIT) y sus datos. Se actualiza con `scripts/actualizar-simulador.mjs`; lee `public/sim/LEEME.md`. |
 | `pages/` | Persistencia y adaptación de la edición local para Pages. |
 | `scripts/build-pages.mjs` | Artefacto estático `dist-pages/`, sin secretos ni datos de usuario. |
 | `addon/EspeculadorBridge/` | Puente experimental para el cliente real del juego. |
