@@ -63,11 +63,18 @@ test("the engine sims every spec in every situation from what the page builds", 
     const character = S.parseExport(exportOf(baseName), data);
     const spec = S.specOf(character, data);
     const variant = spec.variant ? variants[character.classKey][spec.variant] : null;
+    let bossDtps = 0;
     for (const situation of S.SITUATIONS) {
       const result = await sim(S.buildRequest({base, baseName, variant, character, situation, data, iterations: 20, seed: 5}));
       assert.equal(result.error, undefined, `${baseName} / ${situation.id}: ${result.error}`);
       // Every default character deals hundreds of DPS; the warrior's 46 in the movement fight was a stuck charge.
       assert.ok(result.dps > 300 && result.dps < 20000, `${baseName} / ${situation.id}: ${result.dps}`);
+      if (!base.raid.tanks?.length) continue;
+      // A tank holds threat and is hit; a pack hits it about as hard as the boss (as 4 or 8 bosses, it died every time).
+      const {tps, dtps, tmi} = result.metrics;
+      assert.ok(tps.avg > 1000 && dtps.avg > 100 && tmi.avg > 0, `${baseName} / ${situation.id}: ${JSON.stringify(result.metrics)}`);
+      if (situation.id === "jefe") bossDtps = dtps.avg;
+      if (situation.targets) assert.ok(dtps.avg < 2 * bossDtps, `${baseName} / ${situation.id}: ${dtps.avg} against ${bossDtps}`);
     }
   }
 });

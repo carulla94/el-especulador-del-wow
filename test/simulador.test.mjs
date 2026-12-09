@@ -27,7 +27,7 @@ function exportOf(baseName, changes = {}) {
 test("every spec with a base has its base file, and every variant the specs pick exists", () => {
   for (const cls of Object.values(S.CLASSES)) {
     for (const spec of Object.values(cls.specs)) {
-      if (!spec.base) { assert.ok(["sanador", "tanque"].includes(spec.role)); continue; }
+      if (!spec.base) { assert.equal(spec.role, "sanador"); continue; }
       const request = base(spec.base);
       assert.ok(request.raid.parties[0].players.slice(1).every(player => Object.keys(player).length === 0), "the player sims alone");
       assert.ok(request.raid.parties[0].players[0].rotation, `${spec.base} has a rotation`);
@@ -97,6 +97,33 @@ test("talent points per tree and the spec and rotation they pick", () => {
   assert.equal(healer.role, "sanador");
 });
 
+test("the three tanks sim with their own base and rotation, and in the packs and on the move they are hit like by the boss", () => {
+  const specOf = (baseName, changes) => S.specOf(S.parseExport(exportOf(baseName, changes), data), data);
+  const warrior = specOf("warrior_protection");
+  assert.deepEqual([warrior.key, warrior.base, warrior.specId, warrior.role, warrior.variant], ["protection", "warrior_protection", 17, "tanque", null]);
+  const bear = specOf("druid_feralbear", {spec: "feral_bear"});
+  assert.deepEqual([bear.base, bear.specId, bear.role, bear.variant], ["druid_feralbear", 3, "tanque", null]);
+  assert.equal(specOf("druid_feralbear").base, "druid_feralcat", "a feral druid the exporter does not call a bear sims as a cat");
+  const paladin = specOf("paladin_protection");
+  assert.deepEqual([paladin.base, paladin.specId, paladin.role], ["paladin_protection", 8, "tanque"]);
+  for (const name of ["warrior_protection", "druid_feralbear", "paladin_protection"]) {
+    assert.deepEqual(base(name).raid.tanks, [{type: "Player"}], `${name} is the raid's tank`);
+    assert.ok(base(name).raid.parties[0].players[0].healingModel.hps > 0, `${name} is healed`);
+  }
+  const character = S.parseExport(exportOf("druid_feralbear", {spec: "feral_bear"}), data);
+  const fight = id => S.buildRequest({base: base("druid_feralbear"), baseName: "druid_feralbear", character, data,
+    situation: S.SITUATIONS.find(situation => situation.id === id)});
+  // The bear's page has its boss hit for 7640; here every tank faces the Raid Target preset's 6260, split among the pack.
+  assert.equal(base("druid_feralbear").encounter.targets[0].minBaseDamage, 7640);
+  assert.equal(fight("jefe").encounter.targets[0].minBaseDamage, 6260);
+  assert.ok(fight("mazmorra").encounter.targets.every(target => target.minBaseDamage === 1565));
+  assert.ok(fight("aoe").encounter.targets.every(target => target.minBaseDamage === 783));
+  // The bear charges in from 25 yards like the fury warrior: in the movement fight it starts in range.
+  assert.equal(fight("jefe").raid.parties[0].players[0].distanceFromTarget, 25);
+  assert.equal(fight("movimiento").raid.parties[0].players[0].distanceFromTarget, 5);
+  assert.equal(fight("jefe").raid.parties[0].players[0].rotation.type, base("druid_feralbear").raid.parties[0].players[0].rotation.type);
+});
+
 test("who may wear what follows WoWSims' class tables", () => {
   const plate = data.raw.items.find(item => item.type === 5 && item.armorType === 4);
   const twoHandSword = data.items.get(647);
@@ -159,7 +186,7 @@ test("each situation is its fight: presets for the bosses, lower copies of the r
   assert.deepEqual(fight("adds").encounter.targets.map(target => target.id), [99999, 99998]);
   const dungeon = fight("mazmorra").encounter;
   assert.equal(dungeon.targets.length, 4);
-  assert.ok(dungeon.targets.every(target => target.level === 61 && target.id === 31146));
+  assert.ok(dungeon.targets.every(target => target.level === 61 && target.id === 31146 && target.minBaseDamage === 1565));
   assert.equal(dungeon.duration, 40);
   assert.equal(fight("aoe").encounter.targets.length, 8);
   // The warrior charges in from 25 yards; in the movement fight it starts in range, elsewhere where the site puts it.
@@ -178,6 +205,29 @@ test("the engine's answer is read with its 95 % margin", () => {
   assert.equal(S.readResult(JSON.stringify({error: {message: "boom"}})).error, "boom");
   assert.match(S.readResult("{nope").error, /no se puede leer/);
   assert.match(S.readResult("{}").error, /daño/);
+});
+
+test("a tank's answer gives threat, damage taken, TMI and usable rage per second, and «¿Qué me pongo?» can look after each", () => {
+  const answer = {iterationsDone: 400, avgIterationDuration: 180, raidMetrics: {dps: {avg: 575, stdev: 30}, parties: [{players: [{
+    threat: {avg: 1890, stdev: 95}, dtps: {avg: 840, stdev: 72}, tmi: {avg: 30, stdev: 8},
+    resources: [{type: "ResourceTypeRage", gain: 900000, actualGain: 720000}, {type: "ResourceTypeRage", gain: 36000, actualGain: 36000},
+      {type: "ResourceTypeRage", gain: -500000, actualGain: -500000}, {type: "ResourceTypeHealth", gain: -9000000, actualGain: -8000000}]}]}]}};
+  const read = S.readResult(JSON.stringify(answer));
+  assert.deepEqual(read.metrics, {dps: {avg: 575, stdev: 30}, tps: {avg: 1890, stdev: 95}, dtps: {avg: 840, stdev: 72}, tmi: {avg: 30, stdev: 8}});
+  assert.equal(read.rage, (720000 + 36000) / 400 / 180, "usable rage gained, per fight and second; spending and health do not count");
+  assert.deepEqual(S.goalValue(read, "tps"), {value: 1890, margin: 1.96 * 95 / 20});
+  assert.deepEqual(S.goalValue(read, "dps"), {value: 575, margin: 1.96 * 30 / 20});
+  assert.equal(S.goalValue({dps: 900, stdev: 40, iterations: 100}, "tmi"), null);
+  assert.equal(S.GOALS.tmi.better, -1, "less TMI is better");
+  assert.equal(S.GOALS.tps.better, 1);
+  // Two chunks put together: every metric and the rage, weighted by their fights.
+  const other = S.readResult(JSON.stringify({...answer, iterationsDone: 100, raidMetrics: {...answer.raidMetrics, parties: [{players: [{
+    ...answer.raidMetrics.parties[0].players[0], threat: {avg: 1990, stdev: 95}, resources: []}]}]}}));
+  const both = S.combineResults([read, other]);
+  assert.equal(both.iterations, 500);
+  assert.ok(Math.abs(both.metrics.tps.avg - (400 * 1890 + 100 * 1990) / 500) < 1e-9);
+  assert.ok(Math.abs(both.metrics.dtps.avg - 840) < 1e-9);
+  assert.ok(Math.abs(both.rage - 400 * read.rage / 500) < 1e-12);
 });
 
 test("a simulation goes in chunks of a fixed size with seeds of their own, and their results add up as one", () => {

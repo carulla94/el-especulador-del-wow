@@ -17,10 +17,20 @@ const GEAR_ITERATIONS = 1500, GEAR_CONFIRM_ITERATIONS = 5000, GEAR_CONFIRM_TOP =
 const ITEM_URL = "https://www.wowhead.com/forever/es/item=";
 const ROLE_PLURAL = {sanador: "sanadores", tanque: "tanques"};
 const decimal0 = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 0});
+const decimal1 = new Intl.NumberFormat("es-ES", {minimumFractionDigits: 1, maximumFractionDigits: 1});
 const signed0 = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 0, signDisplay: "exceptZero"});
+const signed1 = new Intl.NumberFormat("es-ES", {minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero"});
 const percent1 = new Intl.NumberFormat("es-ES", {style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero"});
 
-const state = {version: null, data: null, variants: null, bases: new Map(), character: null, spec: null, engine: null, busy: false, loading: null};
+// How «¿Qué me pongo?» words each goal (S.GOALS): the summary, the unit after a change, when nothing helps, and decimals.
+const GOAL_WORDS = {
+  dps: {summary: (from, to) => `puedes pasar de ${from} a ${to} DPS`, unit: "DPS", none: "te sube el daño", digits: 0},
+  tps: {summary: (from, to) => `puedes pasar de ${from} a ${to} de amenaza por segundo`, unit: "de amenaza", none: "te sube la amenaza", digits: 0},
+  tmi: {summary: (from, to) => `puedes bajar tu peligro (TMI) de ${from} a ${to}`, unit: "de TMI", none: "te hace aguantar más", digits: 1},
+};
+
+const state = {version: null, data: null, variants: null, bases: new Map(), character: null, spec: null, engine: null, busy: false, loading: null,
+  healing: 0};
 
 function remember(key, value) {
   try {
@@ -173,6 +183,11 @@ function renderCharacter() {
   $("#step3").hidden = !spec.base;
   $("#results").hidden = true;
   $("#gear-results").hidden = true;
+  const tank = spec.role === "tanque";
+  $("#step2-text").textContent = tank ? "¿Cuánta amenaza haces y cuánto aguantas?" : "¿Cuánto daño haces?";
+  $("#run").textContent = tank ? "Calcular mi amenaza y mi aguante" : "Calcular mi daño";
+  $("#gear-lead-goal").textContent = tank ? "mejoran el aguante o la amenaza, lo que elijas" : "suben el daño";
+  $("#gear-goal-label").hidden = !tank;
 }
 
 async function readCharacter(text, {quiet = false} = {}) {
@@ -249,6 +264,7 @@ async function runDps() {
     progress("run", 0, chosen.length, "Preparando…");
     await state.engine.start(text => progress("run", 0, chosen.length, text));
     const base = await getBase(state.spec.base);
+    state.healing = base.raid.parties[0].players[0].healingModel?.hps ?? 0;
     const rows = [];
     // The bar follows the fights done; the text, the situations finished.
     let done = 0, fought = 0;
@@ -269,17 +285,47 @@ async function runDps() {
 }
 
 function renderResults(rows, iterations) {
-  const best = Math.max(...rows.map(row => row.dps || 0), 1);
+  const tank = state.spec.role === "tanque";
   $("#results").hidden = false;
-  $("#results-body").replaceChildren(...rows.map(row => el("tr", {},
-    el("th", {scope: "row"}, el("span", {class: "situation-name", text: row.situation.name}), el("br"), el("span", {class: "muted small-print", text: row.situation.detail})),
+  const situationCell = row => el("th", {scope: "row"}, el("span", {class: "situation-name", text: row.situation.name}), el("br"),
+    el("span", {class: "muted small-print", text: row.situation.detail}));
+  const column = (text, className = "num") => el("th", {scope: "col", class: className, text});
+  const buffs = $("#opt-buffs").checked ? "con los buffs de una banda" : "sin buffs de banda";
+  const consumables = $("#opt-consumables").checked ? "con consumibles" : "sin consumibles";
+  const average = `Media de ${decimal0.format(iterations)} combates por situación, ${buffs} y ${consumables}.`;
+  $(".results-table").classList.toggle("tank", tank);
+  if (tank) {
+    // Threat with its margin, damage taken, TMI and, for a rage user, rage: what keeps a tank's enemies on it and alive.
+    const rage = rows.some(row => row.rage > 0);
+    $("#results-head").replaceChildren(el("tr", {}, column("Situación", ""), column("Amenaza por segundo"), column("Daño que recibes por segundo"),
+      column("Peligro (TMI)"), rage ? column("Ira por segundo") : null));
+    $("#results-body").replaceChildren(...rows.map(row => {
+      if (row.error) return el("tr", {}, situationCell(row), el("td", {class: "feedback", colspan: rage ? "4" : "3", text: row.error}));
+      const threat = S.goalValue(row, "tps");
+      // data-label names each number where a phone shows them one under another (simulador.css).
+      return el("tr", {}, situationCell(row),
+        el("td", {class: "num", "data-label": "Amenaza por segundo"}, el("span", {}, el("strong", {text: decimal0.format(threat?.value ?? 0)}),
+          el("span", {class: "muted", text: ` ± ${decimal0.format(Math.max(1, threat?.margin ?? 0))}`}))),
+        el("td", {class: "num", "data-label": "Daño que recibes por segundo", text: decimal0.format(row.metrics.dtps?.avg ?? 0)}),
+        el("td", {class: "num", "data-label": "Peligro (TMI)", text: decimal1.format(row.metrics.tmi?.avg ?? 0)}),
+        rage ? el("td", {class: "num", "data-label": "Ira por segundo", text: decimal1.format(row.rage)}) : null);
+    }));
+    $("#results-note").textContent = `${average} La amenaza es lo que hace que los enemigos sigan a por ti. El daño que recibes es lo que te ` +
+      "entra después de esquivar, parar, bloquear y la armadura. El peligro (TMI) mide tus peores momentos, el daño que te entra en " +
+      "unos pocos segundos comparado con tu vida: cuanto más bajo, mejor." +
+      (state.healing ? ` Se supone que te curan unos ${decimal0.format(state.healing)} puntos de vida por segundo, como en WoWSims.` : "") +
+      (rage ? " La ira por segundo es la que generas, sin la que se pierde por tener ya el máximo." : "");
+    return;
+  }
+  const best = Math.max(...rows.map(row => row.dps || 0), 1);
+  $("#results-head").replaceChildren(el("tr", {}, column("Situación", ""), column("Daño por segundo"), column("Margen"),
+    el("th", {scope: "col", class: "bar-col"}, el("span", {class: "sr-only", text: "Comparación"}))));
+  $("#results-body").replaceChildren(...rows.map(row => el("tr", {}, situationCell(row),
     row.error ? el("td", {class: "num", text: "—"}) : el("td", {class: "num"}, el("strong", {text: decimal0.format(row.dps)})),
     el("td", {class: "num muted", text: row.error ? "" : `± ${decimal0.format(Math.max(1, row.margin))}`}),
     el("td", {class: "bar-col"}, row.error ? el("span", {class: "feedback", text: row.error})
       : el("div", {class: "bar", style: `width:${(100 * row.dps / best).toFixed(1)}%`})))));
-  const buffs = $("#opt-buffs").checked ? "con los buffs de una banda" : "sin buffs de banda";
-  const consumables = $("#opt-consumables").checked ? "con consumibles" : "sin consumibles";
-  $("#results-note").textContent = `Media de ${decimal0.format(iterations)} combates por situación, ${buffs} y ${consumables}. ` +
+  $("#results-note").textContent = `${average} ` +
     "El margen es el error de la media (95 %): dos números que se tocan con su margen son, en la práctica, iguales.";
 }
 
@@ -298,6 +344,10 @@ async function runGear() {
     return;
   }
   const situation = S.SITUATIONS.find(s => s.id === $("#gear-situation").value) ?? S.SITUATIONS[0];
+  // What to improve: damage, or for a tank its aguante (TMI, lower is better) or threat. A swap's gain is always "more is better".
+  const goal = spec.role === "tanque" ? $("#gear-goal").value : "dps";
+  const better = S.GOALS[goal].better;
+  const score = result => S.goalValue(result, goal) ?? {value: 0, margin: 0};
   setBusy(true);
   const started = performance.now();
   try {
@@ -323,10 +373,10 @@ async function runGear() {
     step(`Probando objetos: 0 de ${total}…`);
     const [first, ...tried] = await Promise.all([sim(character.gear, GEAR_ITERATIONS, "Probando objetos"),
       ...swaps.map(swap => sim(swap.gear, GEAR_ITERATIONS, "Probando objetos"))]);
-    const ranked = swaps.map((swap, index) => ({...swap, dps: tried[index].dps, gain: tried[index].dps - first.dps}))
+    const ranked = swaps.map((swap, index) => ({...swap, value: score(tried[index]).value, gain: better * (score(tried[index]).value - score(first).value)}))
       .sort((a, b) => b.gain - a.gain);
     // Second pass: those that may gain, again with more fights. When none may, the first pass is the answer.
-    const top = ranked.filter(swap => swap.gain > -first.margin).slice(0, GEAR_CONFIRM_TOP);
+    const top = ranked.filter(swap => swap.gain > -score(first).margin).slice(0, GEAR_CONFIRM_TOP);
     let baseline = first;
     if (top.length) {
       total = done + 1 + top.length + 1;
@@ -335,16 +385,20 @@ async function runGear() {
       const [again, ...confirmed] = await Promise.all([sim(character.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores", CONFIRM_SEED),
         ...top.map(swap => sim(swap.gear, GEAR_CONFIRM_ITERATIONS, "Confirmando los mejores", CONFIRM_SEED))]);
       baseline = again;
-      top.forEach((swap, index) => { swap.dps = confirmed[index].dps; swap.gain = confirmed[index].dps - baseline.dps; swap.confirmed = true; });
+      top.forEach((swap, index) => {
+        swap.value = score(confirmed[index]).value;
+        swap.gain = better * (swap.value - score(baseline).value);
+        swap.confirmed = true;
+      });
       ranked.sort((a, b) => b.gain - a.gain);
     }
-    const best = S.bestGear(character, ranked.filter(swap => swap.confirmed && swap.gain > baseline.margin));
+    const best = S.bestGear(character, ranked.filter(swap => swap.confirmed && swap.gain > score(baseline).margin));
     let together = null;
     if (best.chosen.length > 1) {
       step("Probando la mejor combinación…");
       together = await sim(best.gear, GEAR_CONFIRM_ITERATIONS, "Probando la mejor combinación", CONFIRM_SEED);
     }
-    renderGear({situation, baseline, ranked, best, together});
+    renderGear({situation, goal, baseline: score(baseline), ranked, best, together: together && score(together)});
     progress("gear", 1, 1, `Hecho en ${decimal0.format((performance.now() - started) / 1000)} s.`);
   } catch (error) {
     feedback.textContent = `El simulador ha fallado: ${error.message}`;
@@ -353,37 +407,44 @@ async function runGear() {
   }
 }
 
-/** A tried swap; within noise (± the baseline's margin) it reads as a tie. */
-function swapNode(swap, baselineDps, noise) {
+/** A tried swap; within noise (± the baseline's margin) it reads as a tie. It shows how the goal's number moves: TMI goes
+ * down when the swap is better. */
+function swapNode(swap, goal, baseValue, noise) {
   const gain = swap.gain;
+  const change = S.GOALS[goal].better * gain;
+  const words = GOAL_WORDS[goal];
   const tone = Math.abs(gain) <= noise ? "flat" : gain > 0 ? "up" : "down";
+  const amount = `${(words.digits ? signed1 : signed0).format(change)} ${words.unit}${baseValue ? ` (${percent1.format(change / baseValue)})` : ""}`;
   const what = el("div", {class: "swap-what"},
     itemNode(swap.spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[swap.slot]}`}), el("br"),
     el("span", {class: "muted"}, swap.replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
       swap.replaces ? itemNode(swap.replaces, "swap-item") : null,
       swap.lostEnchant ? el("span", {text: " (pierdes su encantamiento)"}) : null,
       swap.confirmed ? null : el("span", {text: " · prueba rápida"})));
-  return el("li", {class: "swap"}, what,
-    el("span", {class: `swap-gain ${tone}`, text: tone === "flat" ? "Igual (dentro del margen)" : `${signed0.format(gain)} DPS (${percent1.format(gain / baselineDps)})`}));
+  return el("li", {class: "swap"}, what, el("span", {class: `swap-gain ${tone}`, text: tone === "flat" ? "Igual (dentro del margen)" : amount}));
 }
 
-function renderGear({situation, baseline, ranked, best, together}) {
+/** baseline and together are the goal's {value, margin} (S.goalValue) with what is worn and with the best swaps. */
+function renderGear({situation, goal, baseline, ranked, best, together}) {
   const box = $("#gear-results");
   box.hidden = false;
-  const noise = Math.max(1, Math.round(baseline.margin));
+  const words = GOAL_WORDS[goal];
+  const format = words.digits ? decimal1 : decimal0;
+  const noise = words.digits ? Math.max(0.1, Math.round(baseline.margin * 10) / 10) : Math.max(1, Math.round(baseline.margin));
   const parts = [];
   if (best.chosen.length) {
-    const final = together ?? {dps: baseline.dps + best.chosen[0].gain};
-    const gain = final.dps - baseline.dps;
+    const final = together ? together.value : baseline.value + S.GOALS[goal].better * best.chosen[0].gain;
+    const change = baseline.value ? ` (${percent1.format((final - baseline.value) / baseline.value)})` : "";
     parts.push(el("div", {class: "gear-summary"},
-      el("p", {text: `Para «${situation.name}» puedes pasar de ${decimal0.format(baseline.dps)} a ${decimal0.format(final.dps)} DPS (${percent1.format(gain / baseline.dps)}) con esto:`}),
-      el("ul", {class: "swap-list"}, ...best.chosen.map(swap => swapNode(swap, baseline.dps, noise)))));
+      el("p", {text: `Para «${situation.name}» ${words.summary(format.format(baseline.value), format.format(final))}${change} con esto:`}),
+      el("ul", {class: "swap-list"}, ...best.chosen.map(swap => swapNode(swap, goal, baseline.value, noise)))));
   } else {
-    parts.push(el("p", {class: "gear-summary none", text: `Para «${situation.name}» nada de lo que llevas en las bolsas te sube el daño: lo que llevas puesto es lo mejor.`}));
+    parts.push(el("p", {class: "gear-summary none", text: `Para «${situation.name}» nada de lo que llevas en las bolsas ${words.none}: lo que llevas puesto es lo mejor.`}));
   }
   parts.push(el("details", {class: "more"}, el("summary", {text: `Todo lo que se ha probado (${ranked.length})`}),
-    el("ul", {class: "swap-list"}, ...ranked.map(swap => swapNode(swap, baseline.dps, swap.confirmed ? noise : noise * 2)))));
-  parts.push(el("p", {class: "small-print muted", text: `Diferencias de menos de ±${decimal0.format(noise)} DPS pueden ser azar. ` +
+    el("ul", {class: "swap-list"}, ...ranked.map(swap => swapNode(swap, goal, baseline.value, swap.confirmed ? noise : noise * 2)))));
+  parts.push(el("p", {class: "small-print muted", text: `Diferencias de menos de ±${format.format(noise)} ${words.unit} pueden ser azar. ` +
+    (goal === "tmi" ? "El peligro (TMI) mide el daño que te entra en unos pocos segundos comparado con tu vida: cuanto más bajo, mejor. " : "") +
     "Los objetos de las bolsas se prueban con su encantamiento, si lo tienen: uno sin encantar puede ganar más cuando lo encantes."}));
   box.replaceChildren(...parts);
 }

@@ -63,7 +63,7 @@
       </section>
 
       <section id="step2" class="card sim-step" aria-labelledby="step2-title" hidden>
-        <h2 id="step2-title"><span class="step-number" aria-hidden="true">2</span>¿Cuánto daño haces?</h2>
+        <h2 id="step2-title"><span class="step-number" aria-hidden="true">2</span><span id="step2-text">¿Cuánto daño haces?</span></h2>
         <fieldset class="situations">
           <legend>Contra qué</legend>
           <div id="situations" class="situation-grid"></div>
@@ -88,7 +88,7 @@
         <div id="results" hidden>
           <div class="table-scroll">
             <table class="results-table">
-              <thead><tr><th scope="col">Situación</th><th scope="col" class="num">Daño por segundo</th><th scope="col" class="num">Margen</th><th scope="col" class="bar-col"><span class="sr-only">Comparación</span></th></tr></thead>
+              <thead id="results-head"><tr><th scope="col">Situación</th><th scope="col" class="num">Daño por segundo</th><th scope="col" class="num">Margen</th><th scope="col" class="bar-col"><span class="sr-only">Comparación</span></th></tr></thead>
               <tbody id="results-body"></tbody>
             </table>
           </div>
@@ -98,12 +98,18 @@
 
       <section id="step3" class="card sim-step" aria-labelledby="step3-title" hidden>
         <h2 id="step3-title"><span class="step-number" aria-hidden="true">3</span>¿Qué me pongo?</h2>
-        <p class="lead">En la ventana de <code>/wse</code> pulsa <strong>«Batch: Export Bag Items»</strong>, copia el texto y pégalo aquí. El simulador prueba cada objeto de tus bolsas en su hueco y te dice cuáles te suben el daño.</p>
+        <p class="lead">En la ventana de <code>/wse</code> pulsa <strong>«Batch: Export Bag Items»</strong>, copia el texto y pégalo aquí. El simulador prueba cada objeto de tus bolsas en su hueco y te dice cuáles te <span id="gear-lead-goal">suben el daño</span>.</p>
         <label class="sr-only" for="bags-text">Objetos de las bolsas</label>
         <textarea id="bags-text" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;items&quot;: …}"></textarea>
         <div class="row">
           <label class="inline-select">Para
             <select id="gear-situation"></select>
+          </label>
+          <label id="gear-goal-label" class="inline-select" hidden>Mejorar
+            <select id="gear-goal">
+              <option value="tmi">Aguante</option>
+              <option value="tps">Amenaza</option>
+            </select>
           </label>
           <button id="gear-run" class="button primary" type="button">Probar lo de mis bolsas</button>
         </div>

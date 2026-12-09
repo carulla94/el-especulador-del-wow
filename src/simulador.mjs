@@ -28,18 +28,23 @@ const SIM_ENCHANT_FIELDS = ["effectId", "name", "type", "stats", "enchantEffects
 const PARTY_BUFF_ITEMS = {darkspear: [12802]};
 const DEBUFF_ITEMS = {armorShatter: [12798], punctureArmor: [13204, 13286, 9485]};
 // The melee bases. The warrior's starts 25 yards away and charges in; the movement preset moves it from the first second,
-// before it gets there, and it never attacks (46 DPS instead of about 975): in that fight melee start in range.
-const MELEE_BASES = new Set(["warrior_dps", "rogue_dps", "paladin_retribution", "shaman_enhancement", "druid_feralcat"]);
+// before it gets there, and it never attacks (46 DPS instead of about 975): in that fight melee start in range. The bear
+// starts 25 yards away too.
+const MELEE_BASES = new Set(["warrior_dps", "rogue_dps", "paladin_retribution", "shaman_enhancement", "druid_feralcat",
+  "warrior_protection", "druid_feralbear", "paladin_protection"]);
+// The raid boss of «Jefe de banda»: how hard it hits comes from this preset for every spec. The bear's base has it hit
+// harder than the warrior's and the paladin's (7640 against 6260), so the three tanks would not face the same boss.
+const RAID_TARGET = "Default/Raid Target";
 const MELEE_RANGE = 5;
 
 /** The classes by the exporter's class key; spec numbers are the engine's Spec enum. The trees are in talent string
- * order. A spec with no base (healers and tanks) is not simmed yet. */
+ * order. A spec with no base (the healers) is not simmed yet. */
 export const CLASSES = Object.freeze({
   warrior: {id: 1, name: "Guerrero", trees: ["Armas", "Furia", "Protección"], specs: {
     arms: {name: "Armas", base: "warrior_dps", spec: 16}, fury: {name: "Furia", base: "warrior_dps", spec: 16},
-    protection: {name: "Protección", role: "tanque"}}},
+    protection: {name: "Protección", base: "warrior_protection", spec: 17, role: "tanque"}}},
   paladin: {id: 2, name: "Paladín", trees: ["Sagrado", "Protección", "Reprensión"], specs: {
-    holy: {name: "Sagrado", role: "sanador"}, protection: {name: "Protección", role: "tanque"},
+    holy: {name: "Sagrado", role: "sanador"}, protection: {name: "Protección", base: "paladin_protection", spec: 8, role: "tanque"},
     retribution: {name: "Reprensión", base: "paladin_retribution", spec: 9}}},
   hunter: {id: 3, name: "Cazador", trees: ["Bestias", "Puntería", "Supervivencia"], specs: {
     beast_mastery: {name: "Bestias", base: "hunter_dps", spec: 5}, marksman: {name: "Puntería", base: "hunter_dps", spec: 5},
@@ -60,7 +65,7 @@ export const CLASSES = Object.freeze({
     destruction: {name: "Destrucción", base: "warlock_dps", spec: 15}}},
   druid: {id: 11, name: "Druida", trees: ["Equilibrio", "Combate feral", "Restauración"], specs: {
     balance: {name: "Equilibrio", base: "druid_balance", spec: 1}, feral: {name: "Feral (gato)", base: "druid_feralcat", spec: 2},
-    feral_bear: {name: "Feral (oso)", role: "tanque"}, restoration: {name: "Restauración", role: "sanador"}}},
+    feral_bear: {name: "Feral (oso)", base: "druid_feralbear", spec: 3, role: "tanque"}, restoration: {name: "Restauración", role: "sanador"}}},
 });
 // The exporter's spec for each class by the tree with the most points (Flavors/Forever/Flavor.lua): first such tree wins.
 const SPEC_BY_TREE = {warrior: ["arms", "fury", "protection"], paladin: ["holy", "protection", "retribution"],
@@ -81,14 +86,17 @@ export function raceName(race) { return RACE_NAMES[race] ?? "Raza desconocida"; 
 export function professionName(profession) { return PROFESSION_NAMES[profession] ?? profession; }
 
 /** The fights the page offers. The bosses are the WoWSims preset encounters (the database's encounters); the packs are
- * copies of the base's raid target at a lower level, in a shorter fight. */
+ * copies of the base's raid target at a lower level, in a shorter fight, that hit a tank as hard as that boss between
+ * them. Only a tank is hit: the other specs' bases name no tank. */
 export const SITUATIONS = Object.freeze([
   {id: "jefe", name: "Jefe de banda", detail: "Un jefe de nivel 63 durante unos 3 minutos, sin moverte."},
   {id: "movimiento", name: "Jefe con movimiento", detail: "El mismo jefe, pero cada 10 segundos te mueves 5 metros.", preset: "Default/Movement",
     startInMelee: true},
   {id: "adds", name: "Jefe con adds", detail: "Cada pocos segundos sale un add que vive 20 segundos.", preset: "Default/Dynamic Adds"},
-  {id: "mazmorra", name: "Grupo de mazmorra", detail: "4 enemigos de nivel 61 durante 40 segundos.", targets: 4, level: 61, duration: 40},
-  {id: "aoe", name: "Muchos enemigos", detail: "8 enemigos de nivel 60 durante 25 segundos.", targets: 8, level: 60, duration: 25},
+  {id: "mazmorra", name: "Grupo de mazmorra", detail: "4 enemigos de nivel 61 durante 40 segundos. Al tanque, entre todos, le pegan como un jefe.",
+    targets: 4, level: 61, duration: 40},
+  {id: "aoe", name: "Muchos enemigos", detail: "8 enemigos de nivel 60 durante 25 segundos. Al tanque, entre todos, le pegan como un jefe.",
+    targets: 8, level: 60, duration: 25},
 ]);
 
 const pick = (object, fields) => Object.fromEntries(fields.filter(field => object[field] !== undefined).map(field => [field, object[field]]));
@@ -230,7 +238,7 @@ export function specOf(character, data) {
   const spec = cls.specs[character.specKey];
   const [first, second, third] = character.points;
   let variant = null, variantName = "";
-  if (character.classKey === "warrior" && spec.base) {
+  if (spec.base === "warrior_dps") {
     const mainHand = character.gear[MAIN_HAND] && data.items.get(character.gear[MAIN_HAND].id);
     variant = character.specKey === "arms" ? "arms" : mainHand?.handType === HAND.two ? "fury_2h" : "fury";
     variantName = {arms: "Armas", fury: "Furia con dos armas", fury_2h: "Furia con arma de dos manos"}[variant];
@@ -291,18 +299,25 @@ export function buildDatabase(player, raid, data) {
     itemEffectRandPropPoints: data.raw.randPropPoints, consumables, spellEffects};
 }
 
-/** The fight of a situation, from the base's own encounter (the site's default raid target). */
+/** The fight of a situation, from the base's own encounter (the site's default raid target), whose blows are those of the
+ * database's Raid Target. The packs share that boss's blows among them. */
 export function buildEncounter(situation, base, data) {
   const encounter = clone(base);
   if (situation.preset) {
     const preset = data.encounters.get(situation.preset);
     if (!preset) throw new Error(`Falta el encuentro «${situation.preset}» en los datos del simulador.`);
     encounter.targets = preset.targets.map(entry => clone(entry.target));
-  } else if (situation.targets) {
-    const target = base.targets[0];
-    encounter.targets = Array.from({length: situation.targets}, (_, index) => ({...clone(target), name: `Enemigo ${index + 1}`, level: situation.level}));
+    return encounter;
+  }
+  const raidTarget = data.encounters.get(RAID_TARGET)?.targets[0]?.target;
+  const boss = {...clone(base.targets[0]), ...(raidTarget ? pick(raidTarget, ["minBaseDamage", "swingSpeed", "damageSpread"]) : {})};
+  if (situation.targets) {
+    const minBaseDamage = Math.round((boss.minBaseDamage ?? 0) / situation.targets);
+    encounter.targets = Array.from({length: situation.targets}, (_, index) => ({...clone(boss), name: `Enemigo ${index + 1}`, level: situation.level, minBaseDamage}));
     encounter.duration = situation.duration;
     encounter.durationVariation = Math.round(situation.duration * 0.15);
+  } else {
+    encounter.targets = [boss, ...encounter.targets.slice(1)];
   }
   return encounter;
 }
@@ -339,7 +354,14 @@ export function buildRequest({base, baseName = "", variant = null, character, si
   return request;
 }
 
-/** DPS of an engine answer (raidSimJson), with the half-width of its 95 % interval. */
+// The player's distributions a result keeps, by our name: the engine's UnitMetrics field. tmi is WoWSims' Theck-Meloree
+// index, the damage taken in the worst few seconds against the tank's health: the lower, the safer.
+const DISTRIBUTIONS = {tps: "threat", dtps: "dtps", tmi: "tmi"};
+const margin95 = (stdev, iterations) => 1.96 * stdev / Math.sqrt(iterations);
+
+/** DPS of an engine answer (raidSimJson), with the half-width of its 95 % interval. metrics holds every distribution as
+ * {avg, stdev}: dps, and the player's tps, dtps and tmi (they matter for a tank). rage is the rage gained per second,
+ * without what went over the cap. */
 export function readResult(answer) {
   let result;
   try { result = typeof answer === "string" ? JSON.parse(answer) : answer; } catch { return {error: "El motor devolvió algo que no se puede leer."}; }
@@ -348,7 +370,16 @@ export function readResult(answer) {
   const dps = result.raidMetrics?.dps;
   if (!dps || !Number.isFinite(dps.avg)) return {error: "El motor no ha devuelto el daño."};
   const iterations = Math.max(1, Number(result.iterationsDone) || 1);
-  return {dps: dps.avg, stdev: dps.stdev ?? 0, iterations, margin: 1.96 * (dps.stdev ?? 0) / Math.sqrt(iterations)};
+  const unit = result.raidMetrics.parties?.[0]?.players?.[0] ?? {};
+  const metrics = {dps: {avg: dps.avg, stdev: dps.stdev ?? 0}};
+  for (const [name, field] of Object.entries(DISTRIBUTIONS)) {
+    if (Number.isFinite(unit[field]?.avg)) metrics[name] = {avg: unit[field].avg, stdev: unit[field].stdev ?? 0};
+  }
+  const seconds = Number(result.avgIterationDuration) || 0;
+  const rage = (unit.resources ?? []).filter(resource => resource.type === "ResourceTypeRage" && resource.actualGain > 0)
+    .reduce((sum, resource) => sum + resource.actualGain, 0);
+  return {dps: dps.avg, stdev: dps.stdev ?? 0, iterations, margin: margin95(dps.stdev ?? 0, iterations), metrics,
+    rage: seconds ? rage / iterations / seconds : 0};
 }
 
 /** Fights per engine request. One simulation goes to the engine as chunks of this size, so every worker takes part in
@@ -371,10 +402,30 @@ export function combineResults(parts) {
   const failed = parts.find(part => part.error);
   if (failed) return {error: failed.error};
   const iterations = parts.reduce((sum, part) => sum + part.iterations, 0);
-  const dps = parts.reduce((sum, part) => sum + part.iterations * part.dps, 0) / iterations;
-  const square = parts.reduce((sum, part) => sum + part.iterations * (part.stdev ** 2 + part.dps ** 2), 0) / iterations;
-  const stdev = Math.sqrt(Math.max(0, square - dps ** 2));
-  return {dps, stdev, iterations, margin: 1.96 * stdev / Math.sqrt(iterations)};
+  const mean = value => parts.reduce((sum, part) => sum + part.iterations * value(part), 0) / iterations;
+  const metricsOf = part => part.metrics ?? {dps: {avg: part.dps, stdev: part.stdev}};
+  const metrics = {};
+  for (const name of Object.keys(metricsOf(parts[0]))) {
+    if (!parts.every(part => metricsOf(part)[name])) continue;
+    const avg = mean(part => metricsOf(part)[name].avg);
+    const square = mean(part => metricsOf(part)[name].stdev ** 2 + metricsOf(part)[name].avg ** 2);
+    metrics[name] = {avg, stdev: Math.sqrt(Math.max(0, square - avg ** 2))};
+  }
+  return {dps: metrics.dps.avg, stdev: metrics.dps.stdev, iterations, margin: margin95(metrics.dps.stdev, iterations), metrics,
+    rage: mean(part => part.rage ?? 0)};
+}
+
+/** What «¿Qué me pongo?» can look after: damage for everyone; a tank also threat or staying alive (TMI, lower is better). */
+export const GOALS = Object.freeze({
+  dps: {name: "Daño", better: 1},
+  tps: {name: "Amenaza", better: 1},
+  tmi: {name: "Aguante", better: -1},
+});
+
+/** A result's value for a goal and the 95 % margin of that value; null when the result does not have it. */
+export function goalValue(result, goal) {
+  const metric = result.metrics?.[goal] ?? (goal === "dps" ? {avg: result.dps, stdev: result.stdev} : null);
+  return metric ? {value: metric.avg, margin: margin95(metric.stdev, result.iterations)} : null;
 }
 
 /** The swaps to try for «¿Qué me pongo?»: each bag item in each slot the character may wear it in, with the gear it
