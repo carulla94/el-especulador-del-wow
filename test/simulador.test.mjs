@@ -7,6 +7,7 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import * as S from "../src/simulador.mjs";
 import worker from "../src/worker.mjs";
+import {dataVersion} from "../scripts/version-datos.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const readJson = file => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
@@ -23,6 +24,12 @@ function exportOf(baseName, changes = {}) {
     professions: [player.profession1, player.profession2].filter(name => name && name !== "ProfessionUnknown").map(name => ({name, level: 300})),
     gear: {items: player.equipment.items.map(item => item.id ? item : null)}, ...changes});
 }
+
+test("the data's version is that of the files: a browser that kept the old ones asks for the new", () => {
+  // The page asks for public/sim/*.json and the bases with it, and the browser keeps each version for good.
+  assert.equal(readJson("public/sim/motor/version.json").datos, dataVersion(root),
+    "Has cambiado datos del simulador sin su versión: ejecuta node scripts/version-datos.mjs");
+});
 
 test("every spec with a base has its base file, and every variant the specs pick exists", () => {
   for (const cls of Object.values(S.CLASSES)) {
@@ -230,12 +237,14 @@ test("a tank's answer gives threat, damage taken, TMI and usable rage per second
   assert.ok(Math.abs(both.rage - 400 * read.rage / 500) < 1e-12);
 });
 
-test("a simulation goes in chunks of a fixed size with seeds of their own, and their results add up as one", () => {
+test("a simulation goes in chunks of a fixed size that share out its fights, and their results add up as one", () => {
   const chunks = S.splitRuns({iterations: 3000, randomSeed: "20261209", debugFirstIteration: false});
   assert.deepEqual(chunks.map(chunk => chunk.iterations), [500, 500, 500, 500, 500, 500]);
-  assert.deepEqual(chunks.map(chunk => chunk.randomSeed), ["20261209", "20261210", "20261211", "20261212", "20261213", "20261214"]);
+  // The engine seeds fight i with the seed plus i: each chunk starts where the one before stopped.
+  assert.deepEqual(chunks.map(chunk => chunk.randomSeed), ["20261209", "20261709", "20262209", "20262709", "20263209", "20263709"]);
   assert.equal(chunks[5].debugFirstIteration, false);
-  assert.deepEqual(S.splitRuns({iterations: 1001, randomSeed: "7"}).map(chunk => chunk.iterations), [334, 334, 333]);
+  assert.deepEqual(S.splitRuns({iterations: 1001, randomSeed: "7"}).map(chunk => [chunk.iterations, chunk.randomSeed]),
+    [[334, "7"], [334, "341"], [333, "675"]]);
   assert.deepEqual(S.splitRuns({iterations: 20, randomSeed: "5"}), [{iterations: 20, randomSeed: "5"}]);
   // Two chunks of known fights: together, the mean and spread of all ten fights.
   const describe = values => {
@@ -278,6 +287,139 @@ test("the best gear takes the best gain of each slot and never one item twice", 
   assert.deepEqual(chosen.map(entry => [entry.slot, entry.spec.id]), [[0, 1], [10, 3], [11, 4]]);
   assert.equal(gear[0].id, 1);
   assert.equal(gear[4].id, character.gear[4].id);
+});
+
+test("«Cambiar» offers what the character may wear in the slot, best first, and finds any of it by name, number or link", () => {
+  const warrior = S.parseExport(exportOf("warrior_dps"), data);
+  const fury = S.specOf(warrior, data);
+  const head = S.slotCandidates(warrior, 0, fury, data);
+  assert.ok(head.length > 50);
+  assert.ok(head.every(item => item.type === 1 && (item.quality ?? 0) >= 2 && S.itemLevel(item) >= S.PICKER_MIN_LEVEL && !item.randomSuffix));
+  assert.ok(head.every(item => S.itemWorth(item, "warrior_dps") > 0 || item.itemEffects?.length),
+    "a warrior is offered nothing without Strength, Agility, hit or the like, or an effect");
+  assert.ok(S.itemWorth(head[0], "warrior_dps") >= S.itemWorth(head.at(-1), "warrior_dps"), "best first");
+  assert.ok(!S.slotCandidates(S.parseExport(exportOf("mage_dps"), data), 4, S.specOf(S.parseExport(exportOf("mage_dps"), data), data), data)
+    .some(item => item.armorType > 1), "a mage is offered cloth only");
+  // An orc is offered no Alliance piece (a Grand Marshal's weapon, sold only by Alliance vendors), a night elf no Horde
+  // piece; and the same unique ring is not offered for the other finger.
+  const mainHands = S.slotCandidates(warrior, 14, fury, data).map(item => item.name);
+  assert.ok(mainHands.includes("High Warlord's Battle Axe") && !mainHands.includes("Grand Marshal's Sunderer"));
+  const nightElf = S.slotCandidates({...warrior, race: "RaceNightElf"}, 14, fury, data).map(item => item.name);
+  assert.ok(nightElf.includes("Grand Marshal's Sunderer") && !nightElf.includes("High Warlord's Battle Axe"));
+  assert.ok(!S.slotCandidates(warrior, 11, fury, data).some(item => item.id === warrior.gear[10].id && data.items.get(item.id).unique));
+  // A two-hander in the main hand leaves nothing for the off hand.
+  const twoHanded = {...warrior, gear: S.gearWith(warrior.gear, 14, data.items.get(647), data)};
+  assert.equal(twoHanded.gear[15], null);
+  assert.deepEqual(S.slotCandidates(twoHanded, 15, fury, data), []);
+  const lionheart = data.items.get(12640);
+  assert.deepEqual(S.searchItems(head, "corazon de LEON", {12640: "Yelmo corazón de león"}), [lionheart], "Spanish, without accents or case");
+  assert.deepEqual(S.searchItems(head, "lionheart helm"), [lionheart], "English");
+  assert.deepEqual(S.searchItems(head, "12640"), [lionheart]);
+  assert.deepEqual(S.searchItems(head, "https://www.wowhead.com/forever/es/item=12640/yelmo-corazon-de-leon"), [lionheart]);
+  assert.equal(S.searchItems(head, "").length, head.length);
+  assert.equal(S.statLine(lionheart), "Fue 18 · Golpe 20 · Crít. 28");
+});
+
+test("a piece put on keeps the enchant of the one it replaces when it fits", () => {
+  const warrior = S.parseExport(exportOf("warrior_dps"), data);
+  const head = warrior.gear[0];
+  assert.ok(head.enchant, "the base's head is enchanted");
+  const other = S.slotCandidates(warrior, 0, S.specOf(warrior, data), data).find(item => item.id !== head.id);
+  assert.deepEqual(S.gearWith(warrior.gear, 0, other, data)[0], {id: other.id, enchant: head.enchant});
+  const ring = S.slotCandidates(warrior, 10, S.specOf(warrior, data), data).find(item => item.id !== warrior.gear[10].id);
+  assert.deepEqual(S.gearWith(warrior.gear, 0, ring, data)[0], {id: ring.id}, "a head enchant does not go on a ring");
+  assert.equal(S.gearWith(warrior.gear, 0, null, data)[0], null);
+  assert.deepEqual(S.gearWith(warrior.gear, 0, other, data).slice(1), warrior.gear.slice(1));
+});
+
+test("other talents keep the spec unless they take it to a branch with the same base", () => {
+  const fury = S.parseExport(exportOf("warrior_dps"), data);
+  const arms = S.withTalents(fury, "30303213132215201-55050000002-2", data);
+  assert.deepEqual([arms.specKey, S.specOf(arms, data).variant, arms.points.join("/")], ["arms", "arms", "32/17/2"]);
+  const prot = S.parseExport(exportOf("warrior_protection"), data);
+  assert.equal(S.withTalents(prot, "30303213002-050530045122100231", data).specKey, "protection", "a tank stays a tank");
+  const bear = S.parseExport(exportOf("druid_feralbear", {spec: "feral_bear"}), data);
+  assert.equal(S.withTalents(bear, "050021-53200032123012125001-055", data).specKey, "feral_bear");
+});
+
+const talentData = readJson("public/sim/talentos.json");
+
+test("every class has its three trees and every WoWSims build is one the game allows", () => {
+  for (const [classKey, cls] of Object.entries(S.CLASSES)) {
+    const trees = talentData.trees[classKey];
+    assert.equal(trees.length, 3, classKey);
+    for (const tree of trees) {
+      // Row by row, left to right, as the talent string reads them; a prerequisite comes before or beside its talent.
+      tree.forEach((talent, index) => {
+        if (index) assert.ok(talent.row > tree[index - 1].row || (talent.row === tree[index - 1].row && talent.col > tree[index - 1].col), `${classKey} ${talent.name}`);
+        if (talent.prereq !== undefined) assert.ok(tree[talent.prereq] && tree[talent.prereq].row <= talent.row, `${classKey} ${talent.name}`);
+      });
+    }
+    for (const spec of Object.values(cls.specs).filter(spec => spec.base)) {
+      for (const build of [{name: "base", talents: base(spec.base).raid.parties[0].players[0].talentsString}, ...talentData.builds[spec.base]]) {
+        const points = S.talentPoints(trees, build.talents);
+        assert.ok(S.validTalents(trees, points), `${spec.base} ${build.name}`);
+        assert.equal(S.talentString(points), build.talents.split("-").map(part => part.replace(/0+$/, "")).join("-").replace(/-+$/, ""));
+      }
+    }
+  }
+  assert.deepEqual(talentData.builds.warrior_protection.map(build => build.name), ["Offensive", "Balanced"]);
+});
+
+// A small tree of the shape the game uses: three rows (10 points above row 3), a prerequisite beside its talent's row.
+const smallTrees = [[
+  {name: "A", maxPoints: 5, row: 0, col: 0}, {name: "B", maxPoints: 5, row: 0, col: 1},
+  {name: "C", maxPoints: 5, row: 1, col: 0}, {name: "D", maxPoints: 1, row: 1, col: 1},
+  {name: "E", maxPoints: 2, row: 2, col: 1, prereq: 3},
+]];
+
+test("a talent needs five points per row above it and its prerequisite at full rank", () => {
+  const points = text => S.talentPoints(smallTrees, text);
+  assert.ok(S.validTalents(smallTrees, points("52312")));
+  assert.deepEqual(S.brokenTalents(smallTrees, points("40300")), [[false, false, true, false, false]], "row 2 needs 5 above");
+  assert.deepEqual(S.brokenTalents(smallTrees, points("52302")), [[false, false, false, false, true]], "E needs D");
+  // Broken talents unlock nothing: 10 points above E, but C and D are short of row 2, so E is too.
+  assert.deepEqual(S.brokenTalents(smallTrees, points("40512")), [[false, false, true, true, true]]);
+  assert.ok(!S.validTalents(smallTrees, points("52312"), 12), "no more points than the cap");
+  const {add, remove} = S.talentSteps(smallTrees, points("50300"));
+  assert.deepEqual(add.map(step => smallTrees[0][step.talent].name), ["B", "C", "D"], "A is full, E needs 10 above and D");
+  assert.deepEqual(remove.map(step => smallTrees[0][step.talent].name), ["C"], "a point of A would leave C short");
+  assert.deepEqual(S.talentChanges(smallTrees, points("50300"), points("40310")), [{tree: 0, talent: 0, from: 5, to: 4}, {tree: 0, talent: 3, from: 0, to: 1}]);
+});
+
+test("moves take points from what they are worth least to what they are worth most, as many as fit", () => {
+  const points = S.talentPoints(smallTrees, "5531");
+  const moves = S.talentMoves(smallTrees, points, {"0:4": 4}, {"0:0": 1, "0:1": 0, "0:2": 3}, 14);
+  // E gains 4 a point and takes 2: from B (loses nothing), A (1 a point) or C (3 a point). D would leave E without its
+  // prerequisite.
+  assert.deepEqual(moves.map(move => [move.from && smallTrees[0][move.from.talent].name, smallTrees[0][move.to.talent].name, move.count, move.estimate]),
+    [["B", "E", 2, 8], ["A", "E", 2, 6], ["C", "E", 2, 2]]);
+  assert.equal(S.talentString(moves[0].points), "53312");
+  // Points left unspent move at no loss, so before those of A (1 a point).
+  const spare = S.talentMoves(smallTrees, S.talentPoints(smallTrees, "5"), {"0:1": 2}, {"0:0": 1});
+  assert.deepEqual(spare.map(move => [move.from?.talent ?? null, move.count, move.estimate]), [[null, 5, 10], [0, 5, 5]]);
+});
+
+test("the talent search starts from the best build and moves points while they gain, within the guard", async () => {
+  // A made-up sim of a 12-point character: each point of A is worth 1, of B 2, of C 5, D nothing, E 10; the guard
+  // falls 3 for each point of E.
+  const worth = [1, 2, 5, 0, 10];
+  const asked = [];
+  const evaluate = async (talents, iterations, seed) => {
+    asked.push({iterations, seed});
+    const points = S.talentPoints(smallTrees, talents)[0];
+    return {value: points.reduce((sum, value, index) => sum + value * worth[index], 0), margin: 0.5, guard: 100 - 3 * points[4]};
+  };
+  const builds = [{name: "own", talents: "552"}, {name: "preset", talents: "50511"}];
+  const options = {trees: smallTrees, builds, evaluate, screen: 10, confirm: 40, screenSeed: 1, confirmSeed: 2, maxPoints: 12};
+  const found = await S.searchTalents(options);
+  assert.equal(found.start.name, "preset", "the preset (5 + 25 + 10 = 40) beats the own build (5 + 10 + 10 = 25)");
+  // A point of C (5) goes to E (10); then every move would lose.
+  assert.deepEqual([found.talents, found.value, found.moves.map(move => [move.from.talent, move.to.talent, move.count])], ["50412", 45, [[2, 4, 1]]]);
+  assert.deepEqual(new Set(asked.map(entry => `${entry.iterations}:${entry.seed}`)), new Set(["40:2", "10:1"]));
+  // With a guard of 5 % of the own build's 100, E may not take its second point (100 - 6 = 94).
+  const guarded = await S.searchTalents({...options, guardSlack: 0.05});
+  assert.deepEqual([guarded.talents, guarded.guard], ["50511", 97]);
 });
 
 const env = {ASSETS: {async fetch(request) {

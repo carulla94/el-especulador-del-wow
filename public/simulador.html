@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f0c08">
   <meta name="robots" content="noindex,nofollow">
   <title>Simulador · El Especulador del WoW</title>
-  <meta name="description" content="Simulador de la hermandad para WoW Forever: cuánto daño haces contra un jefe, adds o grupos de enemigos, y qué te conviene ponerte de lo que llevas en las bolsas.">
+  <meta name="description" content="Simulador de la hermandad para WoW Forever: cuánto daño haces contra un jefe, adds o grupos de enemigos, cuánto harías con otras piezas, qué te conviene ponerte de lo que llevas en las bolsas y qué talentos te suben más.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/hermandad.css">
   <link rel="stylesheet" href="/simulador.css">
@@ -31,7 +31,7 @@
       <div class="sim-intro">
         <p class="eyebrow">WOW FOREVER · SIMULADOR DE LA HERMANDAD</p>
         <h1>¿Cuánto daño haces y qué te conviene ponerte?</h1>
-        <p class="lead">Pega tu personaje y el simulador lo prueba miles de veces contra un jefe de banda, un jefe que obliga a moverse, adds, un grupo de mazmorra o muchos enemigos. Todo se calcula en tu navegador: no se envía nada a ningún sitio.</p>
+        <p class="lead">Pega tu personaje y el simulador lo prueba miles de veces contra un jefe de banda, un jefe que obliga a moverse, adds, un grupo de mazmorra o muchos enemigos. Puedes probar otras piezas y buscar talentos mejores. Todo se calcula en tu navegador: no se envía nada a ningún sitio.</p>
       </div>
 
       <section class="card sim-step" aria-labelledby="step1-title">
@@ -59,6 +59,25 @@
           <ul id="character-warnings" class="warnings"></ul>
           <p id="character-unsupported" class="unsupported" hidden></p>
           <ul id="gear" class="gear-list" aria-label="Equipo puesto"></ul>
+          <p id="gear-hint" class="small-print muted" hidden>Para ver cuánto harías con otra pieza, pulsa «Cambiar» en su hueco y elígela: el paso 2 te dirá la diferencia con lo que llevas.</p>
+          <div id="picker" class="picker" hidden>
+            <div class="picker-head">
+              <h4 id="picker-title"></h4>
+              <button id="picker-close" class="button subtle small" type="button">Cerrar</button>
+            </div>
+            <label class="sr-only" for="picker-search">Buscar una pieza</label>
+            <input id="picker-search" type="search" autocomplete="off" spellcheck="false" placeholder="Busca por nombre, o pega el enlace de Wowhead">
+            <p id="picker-note" class="small-print muted" aria-live="polite"></p>
+            <ul id="picker-list" class="picker-list"></ul>
+            <div class="row">
+              <button id="picker-restore" class="button subtle small needs-idle" type="button">Volver a la tuya</button>
+              <button id="picker-empty" class="button subtle small needs-idle" type="button">Dejar el hueco vacío</button>
+            </div>
+          </div>
+          <div id="changes" class="changes" hidden>
+            <p id="changes-text"></p>
+            <button id="changes-undo" class="button subtle small needs-idle" type="button">Volver a lo que llevas</button>
+          </div>
         </div>
       </section>
 
@@ -121,7 +140,30 @@
         <div id="gear-results" class="gear-results" hidden></div>
       </section>
 
-      <p class="small-print muted sim-credits">Los cálculos los hace el motor de <a href="https://wowsims.com/forever" target="_blank" rel="noopener noreferrer">WoWSims Forever</a> (código abierto, licencia MIT), versión <span id="engine-version">…</span>, con la rotación, los buffs y los consumibles que WoWSims propone para tu rama de talentos. Lo que pegas se guarda solo en este navegador.</p>
+      <section id="step4" class="card sim-step" aria-labelledby="step4-title" hidden>
+        <h2 id="step4-title"><span class="step-number" aria-hidden="true">4</span>¿Qué talentos me pongo?</h2>
+        <p class="lead">El simulador prueba las configuraciones de talentos que propone WoWSims para tu rama y, desde la mejor, va moviendo puntos de un talento a otro mientras <span id="talents-lead-goal">suba el daño</span>. Tarda de medio minuto a unos minutos, según el ordenador y la situación.</p>
+        <div class="row">
+          <label class="inline-select">Para
+            <select id="talents-situation"></select>
+          </label>
+          <label id="talents-goal-label" class="inline-select" hidden>Mejorar
+            <select id="talents-goal">
+              <option value="tmi">Aguante</option>
+              <option value="tps">Amenaza</option>
+            </select>
+          </label>
+          <button id="talents-run" class="button primary" type="button">Buscar mejores talentos</button>
+        </div>
+        <div id="talents-progress" class="progress" hidden>
+          <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de la búsqueda de talentos"><span></span></div>
+          <p class="progress-text muted" aria-live="polite"></p>
+        </div>
+        <p id="talents-feedback" class="feedback" role="alert" aria-live="polite"></p>
+        <div id="talents-results" class="gear-results" hidden></div>
+      </section>
+
+      <p class="small-print muted sim-credits">Los cálculos los hace el motor de <a href="https://wowsims.com/forever" target="_blank" rel="noopener noreferrer">WoWSims Forever</a> (código abierto, licencia MIT), versión <span id="engine-version">…</span>, con la rotación, los buffs y los consumibles que WoWSims propone para tu rama de talentos. Los nombres en español son los de <a href="https://www.wowhead.com/forever/es" target="_blank" rel="noopener noreferrer">Wowhead</a>. Lo que pegas y lo que pruebas se guarda solo en este navegador.</p>
     </div>
   </main>
 </div>

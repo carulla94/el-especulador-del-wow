@@ -232,6 +232,17 @@ export function parseBags(text) {
   return items;
 }
 
+/** The character with other talents. It keeps its spec unless the talents take it to another branch that sims with the
+ * same base (a fury warrior given arms talents sims with the arms rotation): a tank stays a tank, a shadow priest a
+ * shadow priest. */
+export function withTalents(character, talents, data) {
+  const points = treePoints(talents);
+  const cls = CLASSES[character.classKey];
+  const byTree = SPEC_BY_TREE[character.classKey][points.indexOf(Math.max(...points))];
+  const specKey = cls.specs[byTree]?.base && cls.specs[byTree].base === cls.specs[character.specKey].base ? byTree : character.specKey;
+  return {...character, talents, points, specKey};
+}
+
 /** What the character sims as: its spec, the base request and the rotation variant of its talent branch. */
 export function specOf(character, data) {
   const cls = CLASSES[character.classKey];
@@ -386,15 +397,19 @@ export function readResult(answer) {
  * it. The size does not depend on the device: the same simulation gives the same number on any of them. */
 export const CHUNK_ITERATIONS = 500;
 
-/** The simOptions of each chunk of a simulation: its fights shared out as evenly as possible, each chunk with its own
- * seed (the simulation's plus the chunk's index). Two simulations with the same seed and fights get the same chunks, so
- * comparing them still compares the same fights. */
+/** The simOptions of each chunk of a simulation: its fights shared out as evenly as possible. The engine seeds fight i
+ * of a request with the request's seed plus i, so each chunk's seed is where the chunks before it stopped: together
+ * they fight exactly the fights of the whole simulation, none twice (seeds one apart would repeat all but one fight).
+ * Two simulations with the same seed and fights get the same chunks, so comparing them still compares the same fights. */
 export function splitRuns(simOptions, size = CHUNK_ITERATIONS) {
   const total = Math.max(1, Math.round(Number(simOptions.iterations) || 1));
   const count = Math.ceil(total / size);
-  const seed = Number(simOptions.randomSeed) || 0;
-  return Array.from({length: count}, (_, index) => ({...simOptions,
-    iterations: Math.floor(total / count) + (index < total % count ? 1 : 0), randomSeed: String(seed + index)}));
+  let seed = Number(simOptions.randomSeed) || 0;
+  return Array.from({length: count}, (_, index) => {
+    const iterations = Math.floor(total / count) + (index < total % count ? 1 : 0);
+    seed += iterations;
+    return {...simOptions, iterations, randomSeed: String(seed - iterations)};
+  });
 }
 
 /** The chunks' results (readResult) as one: the mean and spread of all their fights together, and its 95 % margin. */
@@ -468,4 +483,276 @@ export function bestGear(character, ranked) {
     chosen.push(swap);
   }
   return {gear, chosen};
+}
+
+// The engine's Stat enum (proto/common.proto) by the short names the gear picker shows, in the order it shows them.
+const STAT_NAMES = [[0, "Fue"], [1, "Agi"], [2, "Agu"], [3, "Int"], [13, "Esp"], [14, "PA"], [15, "PA a distancia"], [16, "PA feral"],
+  [17, "Golpe"], [18, "Crít."], [19, "Celeridad"], [20, "Pen. armadura"], [21, "Pericia"], [5, "Daño hechizos"], [4, "Sanación"],
+  [6, "Daño arcano"], [7, "Daño fuego"], [8, "Daño escarcha"], [9, "Daño sagrado"], [10, "Daño naturaleza"], [11, "Daño sombras"],
+  [12, "Pen. hechizos"], [31, "MP5"], [22, "Defensa"], [23, "Bloqueo"], [24, "Valor de bloqueo"], [25, "Esquivar"], [26, "Parada"],
+  [28, "Armadura extra"]];
+// About what each stat is worth to each kind of spec, against Strength or spell damage (near WoWSims' own stat weights),
+// to put first in the picker what may suit the character: an item with none of them is not offered. It only orders the
+// list; what an item is really worth comes out of a simulation.
+const PHYSICAL_WORTH = {0: 1, 1: 1, 14: 0.5, 17: 1, 18: 1, 19: 1, 20: 0.3, 21: 1};
+const SPELL_WORTH = {3: 0.3, 5: 1, 12: 0.5, 17: 1, 18: 0.8, 19: 1, 31: 0.5};
+const TANK_WORTH = {...PHYSICAL_WORTH, 2: 1, 22: 1, 23: 0.3, 24: 0.4, 25: 1, 26: 1, 28: 0.1};
+const STAT_WORTH = {
+  warrior_dps: PHYSICAL_WORTH, rogue_dps: PHYSICAL_WORTH, paladin_retribution: {...PHYSICAL_WORTH, 5: 0.3, 9: 0.3},
+  shaman_enhancement: PHYSICAL_WORTH, druid_feralcat: {...PHYSICAL_WORTH, 16: 0.5}, hunter_dps: {1: 1, 3: 0.1, 15: 0.5, 17: 1, 18: 1, 19: 1, 20: 0.3},
+  mage_dps: {...SPELL_WORTH, 6: 1, 7: 1, 8: 1}, warlock_dps: {...SPELL_WORTH, 7: 1, 11: 1}, priest_dps: {...SPELL_WORTH, 11: 1},
+  shaman_elemental: {...SPELL_WORTH, 7: 1, 8: 1, 10: 1}, druid_balance: {...SPELL_WORTH, 6: 1, 10: 1},
+  warrior_protection: TANK_WORTH, paladin_protection: {...TANK_WORTH, 5: 0.3, 9: 0.3}, druid_feralbear: {...TANK_WORTH, 16: 0.5},
+};
+const CASTER_BASES = new Set(["mage_dps", "warlock_dps", "priest_dps", "shaman_elemental", "druid_balance"]);
+// Gear a level 60 character may care for: what the picker offers, and what scripts/nombres-simulador.mjs names.
+export const PICKER_MIN_LEVEL = 40;
+// Legendaries in WoWSims' database that no one could ever get in the original game (Shard of the Defiler, unused, and
+// the Ashbringer of game masters): with their stats they would head every weapon list.
+const UNOBTAINABLE = new Set([17142, 13262]);
+// The faction of each race (the engine's Faction enum: 1 Alliance, 2 Horde), for the gear only one faction may wear.
+const RACE_FACTION = {RaceHuman: 1, RaceDwarf: 1, RaceNightElf: 1, RaceGnome: 1, RaceOrc: 2, RaceUndead: 2, RaceTauren: 2, RaceTroll: 2,
+  RaceBloodElf: 2};
+
+export const itemLevel = item => item.scalingOptions?.["0"]?.ilvl ?? 0;
+const itemStats = item => item.scalingOptions?.["0"]?.stats ?? {};
+
+/** The stats of an item as the picker shows them («Fue 18 · Agu 32»), without its plain armor. */
+export function statLine(item) {
+  const stats = itemStats(item);
+  return STAT_NAMES.filter(([stat]) => stats[stat]).map(([stat, name]) => `${name} ${stats[stat]}`).join(" · ");
+}
+
+/** What the picker sorts by: the item's stats by their rough worth to the base, and a weapon's damage to whoever hits
+ * with it. 0 when nothing in it suits the base. */
+export function itemWorth(item, baseName) {
+  const worth = STAT_WORTH[baseName] ?? {};
+  let total = Object.entries(itemStats(item)).reduce((sum, [stat, value]) => sum + (worth[stat] ?? 0) * value, 0);
+  const dps = item.scalingOptions?.["0"]?.unroundedDps ?? 0;
+  if (dps && !CASTER_BASES.has(baseName)) total += 4 * dps;
+  return total;
+}
+
+/** The items the character may put in a slot instead of what it wears there, best first for its base: green or better,
+ * of item level 40 or more, that the class (and the faction of its race) may wear in that slot and that have something
+ * for it. Nothing goes in the off hand while a two-hander is in the main hand, a unique item worn in another slot is not
+ * offered again, and an item whose stats come from a random suffix is left out (the picker cannot choose the suffix), as
+ * are the legendaries no one can get. */
+export function slotCandidates(character, slot, spec, data, gear = character.gear) {
+  const mainHand = gear[MAIN_HAND] && data.items.get(gear[MAIN_HAND].id);
+  if (slot === OFF_HAND && mainHand?.handType === HAND.two) return [];
+  const others = gear.filter((worn, index) => worn && index !== slot).map(worn => worn.id);
+  const faction = RACE_FACTION[character.race];
+  const candidates = [];
+  for (const item of data.raw.items) {
+    if ((item.quality ?? 0) < 2 || itemLevel(item) < PICKER_MIN_LEVEL || item.randomSuffix || UNOBTAINABLE.has(item.id) ||
+      !eligibleSlots(item).includes(slot)) continue;
+    if (item.faction && faction && item.faction !== faction) continue;
+    if (!canEquip(item, character.classId, spec.specId, slot, data.rules)) continue;
+    if ((item.unique || item.limitCategory) && others.includes(item.id)) continue;
+    const worth = itemWorth(item, spec.base) + (item.itemEffects?.length ? 1 : 0);
+    if (worth > 0) candidates.push({item, worth});
+  }
+  return candidates.sort((a, b) => b.worth - a.worth || itemLevel(b.item) - itemLevel(a.item)).map(entry => entry.item);
+}
+
+const fold = text => String(text ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+/** The candidates a search finds: every word in the item's Spanish or English name, its number, or a Wowhead link to it
+ * (…/item=19019/…). names maps an item id to its Spanish name. */
+export function searchItems(candidates, query, names = {}) {
+  const text = String(query ?? "").trim();
+  const id = Number(text.match(/item=(\d+)/)?.[1] ?? (/^\d+$/.test(text) ? text : NaN));
+  if (Number.isSafeInteger(id)) return candidates.filter(item => item.id === id);
+  const words = fold(text).split(/\s+/).filter(Boolean);
+  if (!words.length) return candidates;
+  return candidates.filter(item => {
+    const name = `${fold(names[item.id])} ${fold(item.name)}`;
+    return words.every(word => name.includes(word));
+  });
+}
+
+/** The gear with an item in a slot (or the slot empty), as «Cambiar» leaves it: the item keeps the enchant of the one it
+ * replaces when that enchant fits it, and a two-hander empties the off hand. */
+export function gearWith(gear, slot, item, data) {
+  const next = [...gear];
+  if (!item) { next[slot] = null; return next; }
+  const spec = {id: item.id};
+  const enchant = gear[slot]?.enchant;
+  if (enchant && (data.enchantsByEffect.get(enchant) ?? []).some(option => option.type === item.type || option.extraTypes?.includes(item.type))) spec.enchant = enchant;
+  next[slot] = spec;
+  if (slot === MAIN_HAND && item.handType === HAND.two) next[OFF_HAND] = null;
+  return next;
+}
+
+// Talents. public/sim/talentos.json has each class's three trees, each talent in talent string order ({name, spellId,
+// maxPoints, row, col, prereq: the index of the talent it needs at full rank}), and the builds of each spec's WoWSims
+// page by base name. The rules are WoWSims' (ui/sim/talents/): a talent in row N needs 5 × N points in the rows above
+// it, and a level 60 character has 51 points.
+export const MAX_TALENT_POINTS = MAX_LEVEL - 9;
+const POINTS_PER_ROW = 5;
+
+/** The points of each talent ([tree][talent]) of a talent string, each within its talent's maximum. */
+export function talentPoints(trees, talents) {
+  const parts = String(talents ?? "").split("-");
+  return trees.map((tree, index) => tree.map((talent, position) =>
+    Math.min(talent.maxPoints, Math.max(0, Number((parts[index] ?? "").charAt(position)) || 0))));
+}
+
+/** The talent string of some points, without trailing zeros or dashes, as WoWSims writes it. */
+export function talentString(points) {
+  return points.map(tree => tree.join("").replace(/0+$/, "")).join("-").replace(/-+$/, "");
+}
+
+export const totalPoints = points => points.flat().reduce((sum, value) => sum + value, 0);
+const withPoints = (points, tree, talent, change) =>
+  points.map((spent, index) => index === tree ? spent.map((value, position) => position === talent ? value + change : value) : spent);
+
+/** The talents ([tree][talent]) holding points the game would not allow (findBrokenTalents in the WoWSims UI): a row
+ * counts only the points of the talents above it that are not broken, and a talent needs its prerequisite at full rank
+ * and not broken. The engine still applies a broken talent. */
+export function brokenTalents(trees, points) {
+  return trees.map((tree, index) => {
+    const spent = points[index];
+    const broken = tree.map(() => false), decided = tree.map(() => false);
+    let above = 0, row = 0, rowActive = 0;
+    // A prerequisite sits in an earlier row or beside its talent, so it is decided against the same points above.
+    const decide = position => {
+      if (decided[position]) return broken[position];
+      decided[position] = true;
+      if (!spent[position]) return false;
+      const talent = tree[position];
+      broken[position] = above < talent.row * POINTS_PER_ROW ||
+        (talent.prereq !== undefined && (decide(talent.prereq) || spent[talent.prereq] < tree[talent.prereq].maxPoints));
+      return broken[position];
+    };
+    tree.forEach((talent, position) => {
+      if (talent.row !== row) { above += rowActive; rowActive = 0; row = talent.row; }
+      if (!decide(position)) rowActive += spent[position];
+    });
+    return broken;
+  });
+}
+
+/** Whether a build could be spent in game: nothing broken, and no more points than a level 60 character has. */
+export function validTalents(trees, points, max = MAX_TALENT_POINTS) {
+  return totalPoints(points) <= max && brokenTalents(trees, points).every(tree => !tree.includes(true));
+}
+
+/** The talents of a valid build that may take one more point (add, whatever the points left) and those that may give
+ * one back with the build still valid (remove), as {tree, talent}. */
+export function talentSteps(trees, points) {
+  const add = [], remove = [];
+  trees.forEach((tree, index) => tree.forEach((talent, position) => {
+    const spent = points[index][position];
+    if (spent < talent.maxPoints && !brokenTalents(trees, withPoints(points, index, position, 1))[index][position]) add.push({tree: index, talent: position});
+    if (spent > 0 && validTalents(trees, withPoints(points, index, position, -1), Infinity)) remove.push({tree: index, talent: position});
+  }));
+  return {add, remove};
+}
+
+export const talentKey = step => `${step.tree}:${step.talent}`;
+
+/** Moves of points from one talent to another that leave a valid build, best first by their estimate: what a point of
+ * the talent that takes them gains (gain, by talentKey) less what a point of the one that gives them loses (loss), times
+ * the points moved, as many as fit. Points left unspent (below max) move at no loss (from: null). Only moves that may
+ * gain. */
+export function talentMoves(trees, points, gain, loss, max = MAX_TALENT_POINTS) {
+  const {add, remove} = talentSteps(trees, points);
+  const sources = [...remove, ...(totalPoints(points) < max ? [null] : [])];
+  const moves = [];
+  for (const to of add) {
+    for (const from of sources) {
+      if (from && talentKey(from) === talentKey(to)) continue;
+      const each = (gain[talentKey(to)] ?? 0) - (from ? loss[talentKey(from)] ?? 0 : 0);
+      if (!(each > 0)) continue;
+      const room = trees[to.tree][to.talent].maxPoints - points[to.tree][to.talent];
+      const spare = from ? points[from.tree][from.talent] : max - totalPoints(points);
+      for (let count = Math.min(room, spare); count > 0; count--) {
+        let next = withPoints(points, to.tree, to.talent, count);
+        if (from) next = withPoints(next, from.tree, from.talent, -count);
+        if (!validTalents(trees, next, max)) continue;
+        moves.push({from, to, count, estimate: count * each, points: next});
+        break;
+      }
+    }
+  }
+  return moves.sort((a, b) => b.estimate - a.estimate);
+}
+
+/** What changes from one build to another, talent by talent: [{tree, talent, from, to}]. */
+export function talentChanges(trees, before, after) {
+  const changes = [];
+  trees.forEach((tree, index) => tree.forEach((talent, position) => {
+    if (before[index][position] !== after[index][position]) changes.push({tree: index, talent: position, from: before[index][position], to: after[index][position]});
+  }));
+  return changes;
+}
+
+/** «¿Qué talentos me pongo?» for a goal whose value is better higher (better 1) or lower (-1). evaluate(talents,
+ * iterations, seed) sims a build and resolves to {value, margin} of its goal and, when the search keeps a guard, the
+ * guard's value (higher is better): a tank that looks for aguante keeps its threat, one that looks for threat its TMI.
+ * A build may lose at most guardSlack (a fraction) of the guard of the character's own build; with no guardSlack there
+ * is no guard.
+ *
+ * First the builds to start from (builds: [{name, talents}], the character's own first), each with `confirm` fights
+ * from confirmSeed; the best one within the guard is the start, but one ahead within the margin does not displace an
+ * earlier one (the own build, then WoWSims' default). Then, from the start, rounds of moves: a point more and a point
+ * less of every talent that may take or give one, all on the same `screen` fights from screenSeed, give each talent's
+ * worth per point; the moves that suggests (talentMoves), the best `top` of those the guard would allow, are simmed
+ * again with `confirm` fights; the best one is kept if it gains more than the margin and keeps the guard. The search
+ * stops when no move does, or after `rounds` rounds. A talent whose point more or less changed nothing at all (the very
+ * same fights: nothing in the sim reads it) is not simmed again. sameRotation(points) says whether a build still sims
+ * with the start's rotation: a move that would change it is not tried. onPhase hears each phase ({phase: "builds" |
+ * "screen" | "confirm", round, count}). maxPoints is the points a character has (51 at level 60). */
+export async function searchTalents({trees, builds, evaluate, better = 1, screen, confirm, screenSeed, confirmSeed, rounds = 4, top = 4,
+  guardSlack = null, sameRotation = () => true, onPhase = () => {}, maxPoints = MAX_TALENT_POINTS}) {
+  onPhase({phase: "builds", round: 0, count: builds.length});
+  const tried = await Promise.all(builds.map(build => evaluate(build.talents, confirm, confirmSeed)));
+  const known = builds.map((build, index) => ({...build, ...tried[index]}));
+  const floor = guardSlack === null ? -Infinity : known[0].guard - Math.abs(known[0].guard) * guardSlack;
+  const guarded = result => guardSlack === null || result.guard >= floor;
+  const start = known.reduce((best, build) => guarded(build) && better * (build.value - best.value) > best.margin ? build : best);
+  let points = talentPoints(trees, start.talents);
+  let result = start;
+  const moves = [], inert = new Set(), free = new Set();
+  for (let round = 1; round <= rounds; round++) {
+    const {add, remove} = talentSteps(trees, points);
+    const adds = add.filter(step => !inert.has(talentKey(step)));
+    const removes = remove.filter(step => !free.has(talentKey(step)));
+    onPhase({phase: "screen", round, count: 1 + adds.length + removes.length});
+    const [here, ...others] = await Promise.all([points, ...adds.map(step => withPoints(points, step.tree, step.talent, 1)),
+      ...removes.map(step => withPoints(points, step.tree, step.talent, -1))].map(build => evaluate(talentString(build), screen, screenSeed)));
+    const gain = {}, loss = {}, guardGain = {}, guardLoss = {};
+    const same = other => other.value === here.value && other.guard === here.guard;
+    adds.forEach((step, index) => {
+      const other = others[index];
+      if (same(other)) inert.add(talentKey(step));
+      gain[talentKey(step)] = better * (other.value - here.value);
+      guardGain[talentKey(step)] = (other.guard ?? 0) - (here.guard ?? 0);
+    });
+    removes.forEach((step, index) => {
+      const other = others[adds.length + index];
+      if (same(other)) free.add(talentKey(step));
+      loss[talentKey(step)] = better * (here.value - other.value);
+      guardLoss[talentKey(step)] = (here.guard ?? 0) - (other.guard ?? 0);
+    });
+    for (const key of free) loss[key] = guardLoss[key] = 0;
+    // What the guard would be after a move, from what each of its talents did to it on the screen.
+    const guardAfter = move => ({guard: (result.guard ?? 0) + move.count * ((guardGain[talentKey(move.to)] ?? 0) - (move.from ? guardLoss[talentKey(move.from)] ?? 0 : 0))});
+    const candidates = talentMoves(trees, points, gain, loss, maxPoints).filter(move => sameRotation(move.points) && guarded(guardAfter(move))).slice(0, top);
+    if (!candidates.length) break;
+    onPhase({phase: "confirm", round, count: candidates.length});
+    const confirmed = await Promise.all(candidates.map(move => evaluate(talentString(move.points), confirm, confirmSeed)));
+    let best = null;
+    candidates.forEach((move, index) => {
+      const gained = better * (confirmed[index].value - result.value);
+      if (gained > result.margin && guarded(confirmed[index]) && (!best || gained > best.gain)) best = {...move, gain: gained, result: confirmed[index]};
+    });
+    if (!best) break;
+    moves.push({from: best.from, to: best.to, count: best.count, gain: best.gain});
+    points = best.points;
+    result = best.result;
+  }
+  return {known, start, points, talents: talentString(points), value: result.value, margin: result.margin, guard: result.guard, moves};
 }

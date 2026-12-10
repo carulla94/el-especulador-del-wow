@@ -79,7 +79,7 @@ test("the engine sims every spec in every situation from what the page builds", 
   }
 });
 
-test("a simulation in chunks agrees with one run of as many fights", async () => {
+test("a simulation in chunks fights the very fights of one run", async () => {
   const sim = await startEngine();
   const base = readJson("public/sim/bases/warrior_dps.json");
   const character = S.parseExport(exportOf("warrior_dps"), data);
@@ -89,8 +89,29 @@ test("a simulation in chunks agrees with one run of as many fights", async () =>
   for (const simOptions of S.splitRuns(request.simOptions, 100)) parts.push(await sim({...request, simOptions}));
   const split = S.combineResults(parts);
   assert.equal(split.iterations, 300);
-  assert.ok(Math.abs(split.dps - whole.dps) < 2 * Math.hypot(split.margin, whole.margin), `${split.dps} against ${whole.dps}`);
-  assert.ok(Math.abs(split.stdev / whole.stdev - 1) < 0.25, `${split.stdev} against ${whole.stdev}`);
+  // Chunks seeded one apart would fight almost the same 100 fights three times: the same mean, by chance, and less spread.
+  assert.ok(Math.abs(split.dps - whole.dps) < 1e-6 * whole.dps, `${split.dps} against ${whole.dps}`);
+  assert.ok(Math.abs(split.stdev / whole.stdev - 1) < 0.01, `${split.stdev} against ${whole.stdev}`);
+});
+
+test("a point less in a talent the sim reads changes the fights, and a point more in one it never reads leaves them the same", async () => {
+  // «¿Qué talentos me pongo?» weighs each talent by these differences, and does not sim again one that changed nothing.
+  const sim = await startEngine();
+  const base = readJson("public/sim/bases/warrior_dps.json");
+  const character = S.parseExport(exportOf("warrior_dps"), data);
+  const trees = readJson("public/sim/talentos.json").trees.warrior;
+  const changed = (name, change) => {
+    const tree = trees.findIndex(talents => talents.some(talent => talent.name === name));
+    const points = S.talentPoints(trees, character.talents);
+    points[tree][trees[tree].findIndex(talent => talent.name === name)] += change;
+    return S.talentString(points);
+  };
+  const run = talents => sim(S.buildRequest({base, baseName: "warrior_dps", variant: variants.warrior.fury, character: {...character, talents},
+    situation: S.SITUATIONS[0], data, iterations: 50, seed: 7}));
+  const now = await run(character.talents);
+  assert.ok((await run(changed("Cruelty", -1))).dps < now.dps, "a point of Cruelty is crit");
+  // Iron Will resists stuns and charms: nothing in a boss fight. 52 points: the engine does not count them.
+  assert.equal((await run(changed("Iron Will", 1))).dps, now.dps);
 });
 
 test("without buffs and consumables the same character deals less", async () => {
