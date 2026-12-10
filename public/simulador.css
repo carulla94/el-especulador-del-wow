@@ -90,6 +90,10 @@ textarea:hover{border-color:#6f5c3c}
 .gear-summary{padding:10px 14px;border-left:3px solid var(--green);background:var(--surface-2);font-size:14px;max-width:90ch}
 .gear-summary .button{white-space:normal;text-align:left}
 .gear-summary.none{border-left-color:var(--muted)}
+.gear-summary h4{font-size:14px;font-weight:600;margin:12px 0 6px}
+.gear-results h3{font-family:var(--serif);font-size:17px;font-weight:400;color:var(--gold-bright);margin-top:4px}
+/* «Todo de una vez»: the shortcut over steps 3 and 4, marked as such. */
+.sim-step.all{border-color:var(--gold)}
 .swap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .swap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:baseline;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
 .swap-what{min-width:0;font-size:13px}
@@ -98,6 +102,10 @@ textarea:hover{border-color:#6f5c3c}
 .swap-gain.up{color:var(--green)}
 .swap-gain.down{color:var(--red)}
 .swap-gain.flat{color:var(--muted)}
+/* The pieces that give most, numbered, each with its gain over its «Probar». */
+.swap-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.rank{display:inline-block;min-width:2.2em;color:var(--muted);font-variant-numeric:tabular-nums}
+.twins{display:block;font-size:12px;margin-top:2px}
 details.more summary{cursor:pointer;color:var(--muted);font-size:13px}
 details.more[open] summary{margin-bottom:6px}
 details.more > p{margin:6px 0}
@@ -117,8 +125,10 @@ details.more > p{margin:6px 0}
 .talent-name{color:var(--text);text-decoration:none}
 .talent-name:hover{text-decoration:underline}
 .talent-rank{font-variant-numeric:tabular-nums}
-.talent-tree li.more .talent-rank{color:var(--green);font-weight:600}
-.talent-tree li.less .talent-rank{color:var(--red);font-weight:600}
+.talent-tree li.more .talent-rank,.talent-changes li.more .talent-rank{color:var(--green);font-weight:600}
+.talent-tree li.less .talent-rank,.talent-changes li.less .talent-rank{color:var(--red);font-weight:600}
+/* «Todo de una vez»: only the talents that change, the whole build folded under them. */
+.talent-changes{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-direction:column;gap:2px;font-size:13px}
 .talent-was{color:var(--muted);font-size:12px}
 
 @media (max-width:760px){

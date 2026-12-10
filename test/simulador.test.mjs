@@ -338,8 +338,9 @@ test("where a piece comes from, by the groups the search over the whole game let
   assert.ok(candidates(warrior.gear, 12).length > 2, "a trinket slot tries more: a trinket is mostly an effect");
 });
 
-test("the search over the whole game combines the best of each slot and tries again on what it left: past the hit cap, hit adds nothing", async () => {
-  // A made-up world of two slots: each point of Strength is worth 1, each of hit 1.5 up to a cap of 40.
+/** A made-up world of two slots for the search over the whole game: each point of Strength is worth 1, each of hit 1.5
+ * up to a cap of 40, and the guard loses 1 for each point of Strength. Nothing is worn. */
+function hitWorld() {
   const items = new Map([[1, {id: 1, str: 20}], [2, {id: 2, hit: 40}], [3, {id: 3, hit: 40}], [4, {id: 4, str: 25}]]);
   const world = {items, enchantsByEffect: new Map()};
   const pools = {0: [1, 2], 1: [3, 4]};
@@ -350,7 +351,11 @@ test("the search over the whole game combines the best of each slot and tries ag
     const strength = worn.reduce((sum, item) => sum + (item.str ?? 0), 0), hit = worn.reduce((sum, item) => sum + (item.hit ?? 0), 0);
     return {value: strength + 1.5 * Math.min(hit, 40), margin: 0.5, guard: 100 - strength};
   };
-  const options = {character: worn, data: world, candidates, evaluate, screen: 10, confirm: 40, screenSeed: 1, confirmSeed: 2};
+  return {character: worn, data: world, candidates, evaluate, screen: 10, confirm: 40, screenSeed: 1, confirmSeed: 2};
+}
+
+test("the search over the whole game combines the best of each slot and tries again on what it left: past the hit cap, hit adds nothing", async () => {
+  const options = hitWorld();
   const found = await S.searchGear(options);
   // Round 1: both hit pieces gain 60 alone, but together only 60 (the cap); round 2 trades the neck's hit for Strength.
   assert.deepEqual([found.gear[0].id, found.gear[1].id, found.value], [2, 4, 85]);
@@ -359,6 +364,31 @@ test("the search over the whole game combines the best of each slot and tries ag
   // A guard that loses 1 for each point of Strength, at most 20 % of 100: the 25-Strength neck never goes in.
   const guarded = await S.searchGear({...options, guardSlack: 0.2});
   assert.deepEqual([guarded.gear[0].id, guarded.gear[1].id, guarded.value, guarded.guard], [1, 3, 80, 80]);
+  assert.deepEqual(found.upgrades, [], "no piece is confirmed alone unless asked");
+});
+
+test("the pieces that gain most on their own are confirmed alone, each once, within the guard, which may be another's", async () => {
+  const options = hitWorld();
+  const asked = [];
+  const evaluate = async (gear, iterations, seed) => {
+    asked.push(`${gear.map(spec => spec?.id ?? 0).slice(0, 2).join("+")}:${iterations}:${seed}`);
+    return options.evaluate(gear);
+  };
+  // The first hit piece may also go in the second slot, like a ring in either finger: it is confirmed once. A fifth piece
+  // does what it does in the first slot: the same fights, so it is its twin.
+  options.data.items.set(5, {id: 5, hit: 40});
+  const candidates = (gear, slot) => [...options.candidates(gear, slot), ...(slot === 0 && gear[0]?.id !== 5 ? [options.data.items.get(5)] : []),
+    ...(slot === 1 && gear[1]?.id !== 2 ? [options.data.items.get(2)] : [])];
+  const found = await S.searchGear({...options, evaluate, candidates, upgrades: 3});
+  assert.deepEqual(found.upgrades.map(swap => [swap.spec.id, swap.slot, swap.gain, swap.confirmed, swap.twins.map(spec => spec.id)]),
+    [[2, 0, 60, true, [5]], [3, 1, 60, true, [2]], [4, 1, 25, true, []]]);
+  for (const piece of ["2+0", "0+3", "0+4"]) assert.ok(asked.includes(`${piece}:40:2`), `${piece} is confirmed with the confirming fights`);
+  for (const piece of ["1+0", "0+2", "5+0"]) assert.ok(!asked.includes(`${piece}:40:2`), `${piece}: only the best three, each once, and no twin`);
+  // Within a guard of 20 % of what is worn, the 25-Strength neck is not an upgrade; of 20 % of 90, it is (75 ≥ 72).
+  const guarded = await S.searchGear({...options, upgrades: 4, guardSlack: 0.2});
+  assert.deepEqual(guarded.upgrades.map(swap => swap.spec.id), [2, 3, 1]);
+  const loose = await S.searchGear({...options, guardSlack: 0.2, guardBase: 90});
+  assert.deepEqual([loose.gear[0].id, loose.gear[1].id, loose.value], [2, 4, 85]);
 });
 
 test("a piece put on keeps the enchant of the one it replaces when it fits", () => {
@@ -461,6 +491,48 @@ test("the talent search starts from the best build and moves points while they g
   // With a guard of 5 % of the own build's 100, E may not take its second point (100 - 6 = 94).
   const guarded = await S.searchTalents({...options, guardSlack: 0.05});
   assert.deepEqual([guarded.talents, guarded.guard], ["50511", 97]);
+  // The guard may be taken from another value: of 5 % of 98, E may (94 ≥ 93.1); of 5 % of 110, no build or move keeps it.
+  assert.equal((await S.searchTalents({...options, guardSlack: 0.05, guardBase: 98})).talents, "50412");
+  assert.equal((await S.searchTalents({...options, guardSlack: 0.05, guardBase: 110})).talents, "552");
+  // Moves keep the rotation of the build they start from, not that of the own build: here the preset's.
+  const inC = talents => S.talentPoints(smallTrees, talents)[0][2];
+  assert.equal((await S.searchTalents({...options, rotationOf: talents => inC(talents) >= 4 ? "C" : "other"})).talents, "50412");
+  assert.equal((await S.searchTalents({...options, rotationOf: talents => inC(talents) === 5 ? "C" : "other"})).talents, "50511",
+    "a move that changes the start's rotation is not tried");
+});
+
+test("«Simúlame todo» searches the gear, then the talents on it, and both again while the talents change", async () => {
+  // Made-up searches: the gear search puts on one piece more each time, up to two; the talent search goes from "a" to "b"
+  // (and from "b" to "c" when asked to keep going).
+  const run = async ({keepGoing = false, cycles} = {}) => {
+    const calls = [];
+    const gearSearch = async (gear, talents, cycle) => {
+      calls.push(`gear ${cycle}: ${gear.length} with ${talents}`);
+      return gear.length < 2 ? {gear: [...gear, cycle], steps: [{}]} : {gear, steps: []};
+    };
+    const talentSearch = async (gear, talents, cycle) => {
+      calls.push(`talents ${cycle}: ${gear.length} with ${talents}`);
+      return {talents: talents === "a" || keepGoing ? String.fromCharCode(talents.charCodeAt(0) + 1) : talents};
+    };
+    const found = await S.searchAll({gear: [], talents: "a", gearSearch, talentSearch, cycles});
+    return {...found, calls, kinds: found.passes.map(pass => `${pass.kind} ${pass.cycle}`)};
+  };
+  const twice = await run();
+  assert.deepEqual(twice.calls, ["gear 1: 0 with a", "talents 1: 1 with a", "gear 2: 1 with b", "talents 2: 2 with b"]);
+  assert.deepEqual([twice.gear, twice.talents], [[1, 2], "b"], "the second talent search keeps them: it ends");
+  const capped = await run({keepGoing: true});
+  assert.deepEqual([capped.kinds, capped.talents], [["gear 1", "talents 1", "gear 2", "talents 2"], "c"], "at most two cycles");
+  const one = await run({cycles: 1});
+  assert.deepEqual([one.kinds, one.gear, one.talents], [["gear 1", "talents 1"], [1], "b"]);
+  // When the second gear search changes nothing, the talents were already chosen for that gear.
+  const full = await (async () => {
+    const passes = [];
+    const found = await S.searchAll({gear: [1, 2], talents: "a", cycles: 3,
+      gearSearch: async gear => { passes.push("gear"); return {gear, steps: []}; },
+      talentSearch: async () => { passes.push("talents"); return {talents: "b"}; }});
+    return {passes, talents: found.talents};
+  })();
+  assert.deepEqual(full, {passes: ["gear", "talents", "gear"], talents: "b"});
 });
 
 const env = {ASSETS: {async fetch(request) {

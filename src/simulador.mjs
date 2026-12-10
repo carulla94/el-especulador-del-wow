@@ -496,7 +496,8 @@ export function gameCandidates(character, spec, data, {perSlot = 5, allowed = ()
 /** «¿Qué me pongo?» over the whole game, for a goal whose value is better higher (better 1) or lower (-1).
  * evaluate(gear, iterations, seed) sims the character in some gear and resolves to {value, margin} of its goal and, when
  * the search keeps a guard (a tank's threat or TMI), the guard's value, higher better: a result may lose at most
- * guardSlack (a fraction) of the worn gear's. candidates(gear, slot) are the items to try in a slot (gameCandidates).
+ * guardSlack (a fraction) of guardBase, by default the worn gear's. candidates(gear, slot) are the items to try in a slot
+ * (gameCandidates).
  *
  * The worn gear is simmed first, with `confirm` fights from confirmSeed. Then rounds: every candidate in its slot, one at
  * a time, all on the same `screen` fights from screenSeed; then the best of each slot that gains, together (bestGear: one
@@ -504,14 +505,18 @@ export function gameCandidates(character, spec, data, {perSlot = 5, allowed = ()
  * the two stays if it gains more than the margin and keeps the guard. Each round tries every slot again on the gear the
  * last one left, so an item counts for what it adds next to the others: past the hit cap, more hit adds nothing. The
  * search stops when nothing gains, or after `rounds` rounds. options are the first round's tries, best first: what each
- * item does on its own against the worn gear. */
+ * item does on its own against the worn gear. upgrades are the first `upgrades` items of them that gain (each once: a
+ * ring may be tried in either finger), simmed again alone with `confirm` fights, best first, as long as they keep the
+ * guard. An item that gave the very same fights as one of them in the same slot (the sim reads nothing that tells them
+ * apart, like two engineering trinkets whose use it does not sim) is not simmed again: it goes in that one's twins. */
 export async function searchGear({character, data, candidates, evaluate, better = 1, screen, confirm, screenSeed, confirmSeed, rounds = 3,
-  guardSlack = null, onPhase = () => {}}) {
+  guardSlack = null, guardBase = null, upgrades = 0, onPhase = () => {}}) {
   onPhase({phase: "worn", round: 0, count: 1});
   const worn = await evaluate(character.gear, confirm, confirmSeed);
-  const floor = guardSlack === null ? -Infinity : worn.guard - Math.abs(worn.guard) * guardSlack;
+  const from = guardBase ?? worn.guard;
+  const floor = guardSlack === null ? -Infinity : from - Math.abs(from) * guardSlack;
   const guarded = result => guardSlack === null || result.guard >= floor;
-  let gear = character.gear, result = worn, options = [];
+  let gear = character.gear, result = worn, options = [], alone = [];
   const steps = [];
   for (let round = 1; round <= rounds; round++) {
     const swaps = [];
@@ -533,8 +538,20 @@ export async function searchGear({character, data, candidates, evaluate, better 
     const together = bestGear({...character, gear}, gaining);
     const attempts = [{gear: together.gear, swaps: together.chosen}];
     if (together.chosen.length > 1) attempts.push({gear: gaining[0].gear, swaps: [gaining[0]]});
-    onPhase({phase: "confirm", round, count: attempts.length});
-    const confirmed = await Promise.all(attempts.map(attempt => evaluate(attempt.gear, confirm, confirmSeed)));
+    const picks = [];
+    for (const swap of round === 1 && upgrades ? gaining : []) {
+      const twin = picks.find(other => other.slot === swap.slot && other.gain === swap.gain);
+      if (twin) twin.twins.push(swap.spec);
+      else if (picks.length < upgrades && !picks.some(other => other.spec.id === swap.spec.id)) picks.push({...swap, twins: []});
+    }
+    onPhase({phase: "confirm", round, count: attempts.length + picks.length, upgrades: picks.length});
+    const confirmed = await Promise.all([...attempts, ...picks].map(attempt => evaluate(attempt.gear, confirm, confirmSeed)));
+    if (round === 1) {
+      alone = picks.map((swap, index) => {
+        const tried = confirmed[attempts.length + index];
+        return {...swap, value: tried.value, gain: better * (tried.value - worn.value), guard: tried.guard, confirmed: true};
+      }).filter(guarded).sort((a, b) => b.gain - a.gain);
+    }
     let best = null;
     attempts.forEach((attempt, index) => {
       const gained = better * (confirmed[index].value - result.value);
@@ -545,7 +562,7 @@ export async function searchGear({character, data, candidates, evaluate, better 
     gear = best.gear;
     result = best.result;
   }
-  return {worn, gear, value: result.value, margin: result.margin, guard: result.guard, steps, options};
+  return {worn, gear, value: result.value, margin: result.margin, guard: result.guard, steps, options, upgrades: alone};
 }
 
 // The engine's Stat enum (proto/common.proto) by the short names the gear picker shows, in the order it shows them.
@@ -768,8 +785,8 @@ export function talentChanges(trees, before, after) {
 /** «¿Qué talentos me pongo?» for a goal whose value is better higher (better 1) or lower (-1). evaluate(talents,
  * iterations, seed) sims a build and resolves to {value, margin} of its goal and, when the search keeps a guard, the
  * guard's value (higher is better): a tank that looks for aguante keeps its threat, one that looks for threat its TMI.
- * A build may lose at most guardSlack (a fraction) of the guard of the character's own build; with no guardSlack there
- * is no guard.
+ * A build may lose at most guardSlack (a fraction) of guardBase, by default the guard of the character's own build; with
+ * no guardSlack there is no guard.
  *
  * First the builds to start from (builds: [{name, talents}], the character's own first), each with `confirm` fights
  * from confirmSeed; the best one within the guard is the start, but one ahead within the margin does not displace an
@@ -778,17 +795,19 @@ export function talentChanges(trees, before, after) {
  * worth per point; the moves that suggests (talentMoves), the best `top` of those the guard would allow, are simmed
  * again with `confirm` fights; the best one is kept if it gains more than the margin and keeps the guard. The search
  * stops when no move does, or after `rounds` rounds. A talent whose point more or less changed nothing at all (the very
- * same fights: nothing in the sim reads it) is not simmed again. sameRotation(points) says whether a build still sims
- * with the start's rotation: a move that would change it is not tried. onPhase hears each phase ({phase: "builds" |
- * "screen" | "confirm", round, count}). maxPoints is the points a character has (51 at level 60). */
+ * same fights: nothing in the sim reads it) is not simmed again. rotationOf(talents) names the rotation a build sims
+ * with: a move that would change the start's is not tried. onPhase hears each phase ({phase: "builds" | "screen" |
+ * "confirm", round, count}). maxPoints is the points a character has (51 at level 60). */
 export async function searchTalents({trees, builds, evaluate, better = 1, screen, confirm, screenSeed, confirmSeed, rounds = 4, top = 4,
-  guardSlack = null, sameRotation = () => true, onPhase = () => {}, maxPoints = MAX_TALENT_POINTS}) {
+  guardSlack = null, guardBase = null, rotationOf = () => null, onPhase = () => {}, maxPoints = MAX_TALENT_POINTS}) {
   onPhase({phase: "builds", round: 0, count: builds.length});
   const tried = await Promise.all(builds.map(build => evaluate(build.talents, confirm, confirmSeed)));
   const known = builds.map((build, index) => ({...build, ...tried[index]}));
-  const floor = guardSlack === null ? -Infinity : known[0].guard - Math.abs(known[0].guard) * guardSlack;
+  const from = guardBase ?? known[0].guard;
+  const floor = guardSlack === null ? -Infinity : from - Math.abs(from) * guardSlack;
   const guarded = result => guardSlack === null || result.guard >= floor;
   const start = known.reduce((best, build) => guarded(build) && better * (build.value - best.value) > best.margin ? build : best);
+  const rotation = rotationOf(start.talents);
   let points = talentPoints(trees, start.talents);
   let result = start;
   const moves = [], inert = new Set(), free = new Set();
@@ -816,7 +835,8 @@ export async function searchTalents({trees, builds, evaluate, better = 1, screen
     for (const key of free) loss[key] = guardLoss[key] = 0;
     // What the guard would be after a move, from what each of its talents did to it on the screen.
     const guardAfter = move => ({guard: (result.guard ?? 0) + move.count * ((guardGain[talentKey(move.to)] ?? 0) - (move.from ? guardLoss[talentKey(move.from)] ?? 0 : 0))});
-    const candidates = talentMoves(trees, points, gain, loss, maxPoints).filter(move => sameRotation(move.points) && guarded(guardAfter(move))).slice(0, top);
+    const candidates = talentMoves(trees, points, gain, loss, maxPoints)
+      .filter(move => rotationOf(talentString(move.points)) === rotation && guarded(guardAfter(move))).slice(0, top);
     if (!candidates.length) break;
     onPhase({phase: "confirm", round, count: candidates.length});
     const confirmed = await Promise.all(candidates.map(move => evaluate(talentString(move.points), confirm, confirmSeed)));
@@ -831,4 +851,25 @@ export async function searchTalents({trees, builds, evaluate, better = 1, screen
     result = best.result;
   }
   return {known, start, points, talents: talentString(points), value: result.value, margin: result.margin, guard: result.guard, moves};
+}
+
+/** «Simúlame todo»: the search over the gear, then the talent search on the gear it found, and both again while the
+ * talents change, at most `cycles` times; a later gear search that changes nothing ends it too, as the talents were
+ * already chosen for that gear. gearSearch(gear, talents, cycle) and talentSearch(gear, talents, cycle) run their search
+ * from what they are given and resolve to its result (searchGear's, searchTalents'); talents go as talentString writes
+ * them. Resolves to the gear and talents found and each search's result in order ({kind: "gear" | "talents", cycle,
+ * search}). */
+export async function searchAll({gear, talents, gearSearch, talentSearch, cycles = 2}) {
+  const passes = [];
+  for (let cycle = 1; cycle <= cycles; cycle++) {
+    const found = await gearSearch(gear, talents, cycle);
+    passes.push({kind: "gear", cycle, search: found});
+    if (cycle > 1 && !found.steps.length) break;
+    gear = found.gear;
+    const chosen = await talentSearch(gear, talents, cycle);
+    passes.push({kind: "talents", cycle, search: chosen});
+    if (chosen.talents === talents) break;
+    talents = chosen.talents;
+  }
+  return {gear, talents, passes};
 }

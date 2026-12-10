@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0f0c08">
   <meta name="robots" content="noindex,nofollow">
   <title>Simulador · El Especulador del WoW</title>
-  <meta name="description" content="Simulador de la hermandad para WoW Forever: cuánto daño haces contra un jefe, adds o grupos de enemigos, cuánto harías con otras piezas, qué te conviene ponerte de lo que llevas en las bolsas y qué talentos te suben más.">
+  <meta name="description" content="Simulador de la hermandad para WoW Forever: cuánto daño haces contra un jefe, adds o grupos de enemigos, cuánto harías con otras piezas, qué piezas y talentos te suben más y la mejor combinación de todo de una vez.">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/hermandad.css">
   <link rel="stylesheet" href="/simulador.css">
@@ -31,7 +31,7 @@
       <div class="sim-intro">
         <p class="eyebrow">WOW FOREVER · SIMULADOR DE LA HERMANDAD</p>
         <h1>¿Cuánto daño haces y qué te conviene ponerte?</h1>
-        <p class="lead">Pega tu personaje y el simulador lo prueba miles de veces contra un jefe de banda, un jefe que obliga a moverse, adds, un grupo de mazmorra o muchos enemigos. Puedes probar otras piezas y buscar talentos mejores. Todo se calcula en tu navegador: no se envía nada a ningún sitio.</p>
+        <p class="lead">Pega tu personaje y el simulador lo prueba miles de veces contra un jefe de banda, un jefe que obliga a moverse, adds, un grupo de mazmorra o muchos enemigos. Puedes probar otras piezas, buscar talentos mejores o pedirle que lo busque todo de una vez. Todo se calcula en tu navegador: no se envía nada a ningún sitio.</p>
       </div>
 
       <section class="card sim-step" aria-labelledby="step1-title">
@@ -81,6 +81,40 @@
         </div>
       </section>
 
+      <section id="all" class="card sim-step all" aria-labelledby="all-title" hidden>
+        <h2 id="all-title">Todo de una vez</h2>
+        <p id="all-lead" class="lead"></p>
+        <fieldset class="sources">
+          <legend>De dónde puedes sacar las piezas</legend>
+          <div class="options">
+            <label class="check"><input type="checkbox" name="source" value="mundo" checked> Mazmorras y mundo</label>
+            <label class="check"><input type="checkbox" name="source" value="banda" checked> Bandas</label>
+            <label class="check"><input type="checkbox" name="source" value="misiones" checked> Misiones, reputación y vendedores</label>
+            <label class="check"><input type="checkbox" name="source" value="fabricado" checked> Fabricadas</label>
+            <label class="check"><input type="checkbox" name="source" value="jcj"> JcJ</label>
+          </div>
+        </fieldset>
+        <div class="row">
+          <label class="inline-select">Para
+            <select id="all-situation"></select>
+          </label>
+          <label id="all-goal-label" class="inline-select" hidden>Mejorar
+            <select id="all-goal">
+              <option value="tmi">Aguante</option>
+              <option value="tps">Amenaza</option>
+            </select>
+          </label>
+          <button id="all-run" class="button primary" type="button">Simúlame todo</button>
+          <button id="all-stop" class="button subtle small" type="button" hidden>Parar</button>
+        </div>
+        <div id="all-progress" class="progress" hidden>
+          <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de la búsqueda de todo"><span></span></div>
+          <p class="progress-text muted" aria-live="polite"></p>
+        </div>
+        <p id="all-feedback" class="feedback" role="alert" aria-live="polite"></p>
+        <div id="all-results" class="gear-results" hidden></div>
+      </section>
+
       <section id="step2" class="card sim-step" aria-labelledby="step2-title" hidden>
         <h2 id="step2-title"><span class="step-number" aria-hidden="true">2</span><span id="step2-text">¿Cuánto daño haces?</span></h2>
         <fieldset class="situations">
@@ -128,7 +162,7 @@
           <textarea id="bags-text" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;items&quot;: …}"></textarea>
         </div>
         <div id="gear-game" class="sim-step" hidden>
-          <p class="lead">El simulador prueba en cada hueco las piezas del juego que más pueden servirte, primero una a una y luego juntas, y te dice la combinación que más te <span id="game-lead-goal">sube el daño</span> y las mejores opciones de cada hueco. Cada número sale de simular tu personaje con la pieza puesta: si pierdes índice de golpe y bajas del tope, se nota. Tarda unos minutos.</p>
+          <p class="lead">El simulador prueba en cada hueco las piezas del juego que más pueden servirte, primero una a una y luego juntas, y te dice la combinación que más te <span id="game-lead-goal">sube el daño</span> y te ordena las piezas de la que más te ayuda a la que menos. Cada número sale de simular tu personaje con la pieza puesta: si pierdes índice de golpe y bajas del tope, se nota. Tarda unos minutos.</p>
           <fieldset class="sources">
             <legend>De dónde puedes sacar las piezas</legend>
             <div class="options">
