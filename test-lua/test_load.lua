@@ -898,9 +898,9 @@ local function houseRows()
   Stub.ah.rows, Stub.ah.autoBump = rows, 299999
 end
 
-test("TOC 0.6.0: versión, notas, web, el número de CurseForge, archivos nuevos en su sitio y los mismos SavedVariables", function()
+test("TOC 0.6.1: versión, notas, web, el número de CurseForge, archivos nuevos en su sitio y los mismos SavedVariables", function()
   local toc = readFile("addon/OroHermandad/OroHermandad.toc")
-  assert(toc:find("\n## Version: 0.6.0\n", 1, true), "versión")
+  assert(toc:find("\n## Version: 0.6.1\n", 1, true), "versión")
   assert(toc:find("\n## Notes: Escanea la subasta con hora, te dice cuándo se vende mejor y te sugiere qué hacer para ganar oro "
     .. "con tus profesiones y tu hermandad. Auctionator es opcional.\n", 1, true), "notas")
   assert(toc:find("\n## X-Website: https://github.com/carulla94/el-especulador-del-wow\n", 1, true), "web")
@@ -913,9 +913,9 @@ test("TOC 0.6.0: versión, notas, web, el número de CurseForge, archivos nuevos
   eq060(table.concat(files, ","), "Data.lua,Items.lua,Spec.lua,Engine.lua,Prices.lua,History.lua,Scan.lua,Money.lua,Guild.lua,"
     .. "Relay.lua,Scanner.lua,Timing.lua,UI.lua,Tooltip.lua,Extras.lua,Core.lua", "orden de carga")
   local core = readFile("addon/OroHermandad/Core.lua")
-  assert(core:find('\nCore.VERSION = "0.6.0"\n', 1, true), "Core.VERSION en su propia línea (C9)")
-  eq060(ns.Core.VERSION, "0.6.0")
-  assert(readFile("addon/OroHermandad/CAMBIOS.md"):match("\n## 0%.6%.0 %(%d%d%d%d%-%d%d%-%d%d%)\n"), "CAMBIOS.md con la sección 0.6.0")
+  assert(core:find('\nCore.VERSION = "0.6.1"\n', 1, true), "Core.VERSION en su propia línea (C9)")
+  eq060(ns.Core.VERSION, "0.6.1")
+  assert(readFile("addon/OroHermandad/CAMBIOS.md"):match("\n## 0%.6%.1 %(%d%d%d%d%-%d%d%-%d%d%)\n"), "CAMBIOS.md con la sección 0.6.1")
 end)
 
 test("Escaneo completo de Auctionator (EventBus «full») con el escáner: History no lo graba; un resumen entero se retiene", function()

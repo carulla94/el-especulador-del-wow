@@ -148,10 +148,10 @@ test("C9: the publish workflow reads the addon's real version lines, and CAMBIOS
   if (!bash) return t.skip("needs bash, sha256sum, awk and sort");
   const toc = read("addon/OroHermandad/OroHermandad.toc"), core = read("addon/OroHermandad/Core.lua"), hist = read("addon/OroHermandad/History.lua");
   const version = /^## Version: *(.*)$/m.exec(toc)?.[1].trim();
-  assert.equal(version, "0.6.0", "the TOC of this release");
+  assert.equal(version, "0.6.1", "the TOC of this release");
   assert.equal(/^Core\.VERSION = "(.*)"$/m.exec(core.replace(/\r/g, ""))?.[1], version, "Core.VERSION alone on its line");
   assert.equal(/^local version = "(.*)"$/m.exec(hist.replace(/\r/g, ""))?.[1], version, "History.lua alone on its line");
-  assert.match(read("addon/OroHermandad/CAMBIOS.md"), /^## 0\.6\.0 \(\d{4}-\d{2}-\d{2}\)$/m);
+  assert.match(read("addon/OroHermandad/CAMBIOS.md"), /^## 0\.6\.1 \(\d{4}-\d{2}-\d{2}\)$/m);
   // The step itself, on a copy of the real files.
   const w = world(t), folder = path.join(w.dir, "addon/OroHermandad");
   fs.mkdirSync(folder, {recursive: true});

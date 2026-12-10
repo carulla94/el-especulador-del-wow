@@ -202,7 +202,9 @@ test("/oro reino: lo enseña, lo pone a mano, rechaza uno que no vale y lo borra
   boot({hist = oldHist({[OLD_KEY] = 3600})})
   slash("reino")
   assert(printed("reino: " .. OLD .. " (el juego no da el reino: el de tus datos guardados). Mercado: " .. OLD_KEY .. "."), chat())
-  assert(printed("si usan otro, /oro reino <nombre>"), chat())
+  -- 0.6.1: lo acuerda el addon con los que la tienen; /oro reino <nombre> saca al personaje del acuerdo.
+  assert(printed("desde la 0.6.1 el addon lo acuerda solo con los compañeros que también la tienen"), chat())
+  assert(printed("/oro reino <nombre> lo pone a mano, pero este personaje deja de seguir el de tu hermandad"), chat())
   Stub.printed = {}
   slash("reino Grito de Guerra")
   assert(printed("reino de este personaje: GritodeGuerra. Mercado: GritodeGuerra-Alliance."), chat())
@@ -235,7 +237,8 @@ test("/oro reino: lo enseña, lo pone a mano, rechaza uno que no vale y lo borra
   assert(not printed("/oro reino <nombre>"), "sin consejo si lo da el juego")
   Stub.printed = {}
   slash("ayuda")
-  assert(printed("/oro reino — el reino de tus precios (WoW Forever ya no lo da)"), "en la ayuda")
+  assert(printed("/oro reino — el reino de tus precios (WoW Forever ya no lo da; lo acuerda tu hermandad)  ·  "
+    .. "/oro reino <nombre> lo pone a mano (con sus mayúsculas)"), "en la ayuda")
 end)
 
 test("/oro sondeo: la línea «Mercado:» dice de dónde sale el reino; sin facción válida, sigue diciendo «no válido»", function()
@@ -245,8 +248,8 @@ test("/oro sondeo: la línea «Mercado:» dice de dónde sale el reino; sin facc
   slash("reino Grito de Guerra")
   eq(marketLine(), "Mercado: GritodeGuerra-Alliance (el juego no da el reino: el que pusiste con /oro reino)")
   boot()
-  eq(marketLine(), "Mercado: Forever-Alliance (el juego no da el reino y no hay ninguno guardado: «Forever»; si tu "
-    .. "hermandad usa otro, /oro reino <nombre>)")
+  eq(marketLine(), "Mercado: Forever-Alliance (el juego no da el reino y no hay ninguno guardado: «Forever», hasta "
+    .. "que lo diga un compañero de tu hermandad con la 0.6.1)")
   Stub.setRealm("MirageRaceway")
   boot()
   eq(marketLine(), "Mercado: MirageRaceway-Alliance (el reino lo da el juego)")
@@ -376,8 +379,8 @@ test("Reino de reserva: tras escanear sigue siendo «Forever» sin recordar (su 
   assert(OroHermandadHist.markets["Forever-Alliance"], "grabado en el de reserva")
   eq(realm(), "Forever"); eq(source(), "fijo")
   eq(OroHermandadCharDB.realm, nil, "no se recuerda"); eq(OroHermandadCharDB.realmFrom, nil)
-  eq(marketLine(), "Mercado: Forever-Alliance (el juego no da el reino y no hay ninguno guardado: «Forever»; si tu "
-    .. "hermandad usa otro, /oro reino <nombre>)")
+  eq(marketLine(), "Mercado: Forever-Alliance (el juego no da el reino y no hay ninguno guardado: «Forever», hasta "
+    .. "que lo diga un compañero de tu hermandad con la 0.6.1)")
   -- Al volver a entrar, igual; con otro reino en los datos, ese (aunque «Forever-Alliance» sea más reciente).
   ns = Stub.reload(DIR)
   eq(source(), "fijo"); eq(OroHermandadCharDB.realm, nil)

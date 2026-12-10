@@ -39,7 +39,7 @@ local isInt = Spec.IsInt
 local hist                     -- OroHermandadHist (la tabla viva que el juego guarda al salir)
 local db = {}                  -- OroHermandadDB: estado privado (extras vigilados, día de la última importación)
 local marketKeyFn              -- función de Core que da "Reino-Facción"
-local version = "0.6.0"
+local version = "0.6.1"
 local loadInfo = {}            -- cómo se cargó OroHermandadHist (para /oro sondeo)
 local shapes = {}              -- tipo de escaneo -> forma de su primera fila (para /oro sondeo)
 local queue, running = {}, nil
@@ -1615,6 +1615,7 @@ local function probeLines()
     if History.lastError then errors[#errors + 1] = History.lastError end
     if relay and relay.lastError then errors[#errors + 1] = "precios compartidos: " .. tostring(relay.lastError) end
     if ns.Guild and ns.Guild.relayError then errors[#errors + 1] = "cola de precios: " .. tostring(ns.Guild.relayError) end
+    if ns.Guild and ns.Guild.realmError then errors[#errors + 1] = "reino de la hermandad: " .. tostring(ns.Guild.realmError) end
     if #errors > 0 then add("Último fallo interno: " .. table.concat(errors, " · ")) end
   end)
 
