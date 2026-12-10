@@ -67,6 +67,12 @@ textarea:hover{border-color:#6f5c3c}
 .options{display:flex;flex-wrap:wrap;gap:4px 24px;align-items:center}
 .options .check{margin:0}
 
+/* Step 3: the bags or the whole game, and where the whole game's pieces may come from. */
+.gear-where{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 24px}
+.gear-where .check{margin:0}
+.sources{border:0;margin:0;padding:0;min-width:0}
+.sources legend{font-size:13px;color:var(--muted);margin-bottom:6px;padding:0}
+
 /* Progress */
 .progress{display:flex;flex-direction:column;gap:6px;max-width:520px}
 .progress-bar{height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line);overflow:hidden}

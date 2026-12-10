@@ -320,6 +320,47 @@ test("«Cambiar» offers what the character may wear in the slot, best first, an
   assert.equal(S.statLine(lionheart), "Fue 18 · Golpe 20 · Crít. 28");
 });
 
+test("where a piece comes from, by the groups the search over the whole game lets a player leave out", () => {
+  assert.deepEqual(S.sourceGroups(data.items.get(18821)), ["banda"], "Quick Strike Ring drops in Molten Core");
+  const conqueror = data.raw.items.find(item => item.name === "Conqueror's Spaulders");
+  assert.deepEqual(S.sourceGroups(conqueror), ["banda"], "a quest of Ahn'Qiraj's tokens is a raid's");
+  assert.deepEqual(S.sourceGroups(data.items.get(12640)), ["fabricado"]);
+  assert.deepEqual(S.sourceGroups(data.items.get(11815)), ["mundo"], "Hand of Justice drops in a dungeon");
+  assert.deepEqual(S.sourceGroups(data.items.get(18831)), ["jcj"], "a High Warlord's weapon: PvP, though a vendor sells it");
+  // With no source known: a raid's from item level 66 (Molten Core's), the world's below.
+  assert.deepEqual(S.sourceGroups({scalingOptions: {0: {ilvl: 70}}}), ["banda"]);
+  assert.deepEqual(S.sourceGroups({scalingOptions: {0: {ilvl: 59}}}), ["mundo"]);
+  const warrior = S.parseExport(exportOf("warrior_dps"), data);
+  const candidates = S.gameCandidates(warrior, S.specOf(warrior, data), data, {perSlot: 2, allowed: item => S.sourceGroups(item).includes("fabricado")});
+  const heads = candidates(warrior.gear, 0);
+  assert.equal(heads.length, 2);
+  assert.ok(heads.every(item => item.id !== warrior.gear[0].id && item.sources?.includes("crafted")), "not what is worn, and only what is allowed");
+  assert.ok(candidates(warrior.gear, 12).length > 2, "a trinket slot tries more: a trinket is mostly an effect");
+});
+
+test("the search over the whole game combines the best of each slot and tries again on what it left: past the hit cap, hit adds nothing", async () => {
+  // A made-up world of two slots: each point of Strength is worth 1, each of hit 1.5 up to a cap of 40.
+  const items = new Map([[1, {id: 1, str: 20}], [2, {id: 2, hit: 40}], [3, {id: 3, hit: 40}], [4, {id: 4, str: 25}]]);
+  const world = {items, enchantsByEffect: new Map()};
+  const pools = {0: [1, 2], 1: [3, 4]};
+  const candidates = (gear, slot) => (pools[slot] ?? []).filter(id => id !== gear[slot]?.id).map(id => items.get(id));
+  const worn = {gear: Array(S.SLOTS).fill(null)};
+  const evaluate = async gear => {
+    const worn = gear.filter(Boolean).map(spec => items.get(spec.id));
+    const strength = worn.reduce((sum, item) => sum + (item.str ?? 0), 0), hit = worn.reduce((sum, item) => sum + (item.hit ?? 0), 0);
+    return {value: strength + 1.5 * Math.min(hit, 40), margin: 0.5, guard: 100 - strength};
+  };
+  const options = {character: worn, data: world, candidates, evaluate, screen: 10, confirm: 40, screenSeed: 1, confirmSeed: 2};
+  const found = await S.searchGear(options);
+  // Round 1: both hit pieces gain 60 alone, but together only 60 (the cap); round 2 trades the neck's hit for Strength.
+  assert.deepEqual([found.gear[0].id, found.gear[1].id, found.value], [2, 4, 85]);
+  assert.deepEqual(found.steps.map(step => [step.round, step.swaps.map(swap => swap.spec.id), step.gained]), [[1, [2, 3], 60], [2, [4], 25]]);
+  assert.deepEqual(found.options.map(swap => [swap.spec.id, swap.gain]), [[2, 60], [3, 60], [4, 25], [1, 20]], "each piece alone against the worn gear");
+  // A guard that loses 1 for each point of Strength, at most 20 % of 100: the 25-Strength neck never goes in.
+  const guarded = await S.searchGear({...options, guardSlack: 0.2});
+  assert.deepEqual([guarded.gear[0].id, guarded.gear[1].id, guarded.value, guarded.guard], [1, 3, 80, 80]);
+});
+
 test("a piece put on keeps the enchant of the one it replaces when it fits", () => {
   const warrior = S.parseExport(exportOf("warrior_dps"), data);
   const head = warrior.gear[0];
