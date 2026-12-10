@@ -1254,3 +1254,20 @@ test("«Cuándo vender» is its own tab and «Qué farmear» has one column per 
   assert.match(phone, /\.market-table\{min-width:0\}/);
   assert.match(phone, /\.market-table th:nth-child\(4\)[^{]*\{display:none\}/);
 });
+
+test("the market picker opens the saved market, or the one its old name went into, else the first", () => {
+  const markets = [{market: "Forever-Horde", items: 3}, {market: "CAMWOWEU4Realm4PvP-Alliance", items: 161,
+    aliases: ["CAMWOWEU4Realm6PvP-Alliance", "Forever-Alliance"]}];
+  assert.equal(H.pickMarket(markets, "CAMWOWEU4Realm4PvP-Alliance"), "CAMWOWEU4Realm4PvP-Alliance");
+  assert.equal(H.pickMarket(markets, "Forever-Alliance"), "CAMWOWEU4Realm4PvP-Alliance", "a choice saved under an old name");
+  assert.equal(H.pickMarket(markets, "CAMWOWEU4Realm6PvP-Alliance"), "CAMWOWEU4Realm4PvP-Alliance");
+  assert.equal(H.pickMarket(markets, "Forever-Horde"), "Forever-Horde");
+  assert.equal(H.pickMarket(markets, null), "Forever-Horde", "nothing saved: the first one");
+  assert.equal(H.pickMarket(markets, "Otro reino-Alliance"), "Forever-Horde");
+  assert.equal(H.pickMarket([], "Forever-Alliance"), null);
+  assert.equal(H.pickMarket(undefined, "Forever-Alliance"), null);
+  // The page uses it when it starts and on every poll, so a market folded while the page is open moves to the new one.
+  const source = fs.readFileSync(new URL("../public/hermandad.js", import.meta.url), "utf8");
+  assert.match(source, /state\.market = pickMarket\(me\.markets, saved\);/);
+  assert.match(source, /const next = pickMarket\(me\.markets, state\.market\);/);
+});

@@ -26,7 +26,11 @@
  * for that member's own characters (legacy rows included), RELAYED_SLOT_BASE + n for a relayed mate. A mate's code
  * that later turns up as a member's own character is bound to that member. Day aggregates, counts and labels are per
  * person (personOf), so the same character sent by two uploaders counts once and lands in the same rows.
- * The whole body is validated before anything is written, and an identical body is recognised by its SHA-256. */
+ * The whole body is validated before anything is written, and an identical body is recognised by its SHA-256.
+ *
+ * One market per faction: one guild plays one world, but the game no longer tells the addon its realm, so the same
+ * auction house arrives under several names. Each faction's markets are stored and shown under one canonical market
+ * (GuildStore.settle), and what was stored under the other names before moves into it (GuildStore.foldRun). */
 import {DAY0, LAUNCH, GUARD_DAYS, BUDGET, CUT_BP, PRICE_MAX, CATEGORIES, VERSION, median, quantile, dayIndex, mergeDay, dayValue,
   baseline, assess, flip, deltas, weekday, texts, idiv} from "./especular.mjs";
 import {buildTiming, TIMING, TIMING_VERSION, SALES} from "./timing.mjs";
@@ -77,7 +81,16 @@ export const LIMITS = Object.freeze({
   // per upload (the rest goes with the next upload: ENVIO).
   relayBudgetShare: 0.75, relayRowsPerUpload: 12000,
   // Freshness: who uploaded or was seen in the last 14 days.
-  freshDays: 14
+  freshDays: 14,
+  // Folding the other names of a faction's market into its canonical one (see GuildStore.settle): each run moves the
+  // whole items that fit in 5000 rows and in what is left of half the day's budget (every row written today counts), so
+  // the uploads keep the other half. So that every fold ends, the first item of a run may go past that: one
+  // bigger than 5000 rows if it fits what is left of the half, and one bigger than the whole half whatever it costs, but
+  // only in the first request of a UTC day (before anything else is written that day); on such a day the uploads keep
+  // only what that item leaves of the budget (GuildStore.foldRun). A big history takes weeks to move (with the default
+  // budget some 5000 rows of history a day, each billed with its index entries); meanwhile the reads take the rows still
+  // under the old names.
+  foldShare: 0.5, foldRowsPerRun: 5000
 });
 /** Slots at or above this number are relayed guild mates; member ids never reach it. */
 export const RELAYED_SLOT_BASE = 1000000000;
@@ -119,6 +132,19 @@ export const VERDICT_LABELS = Object.freeze({SIN_DATOS: "Aprendiendo", INESTABLE
 export const CONFIDENCE_LABELS = Object.freeze({ALTA: "Fiable", MEDIA: "Orientativo", BAJA: "Poco fiable"});
 const WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
 const MARKET_PATTERN = /^[^|\u0000-\u001f\u007f]{1,64}-(?:Alliance|Horde)$/;
+/** The shape of the realm names the game used to give (addon 0.6.1 Data.REALM_CANDIDATE, «CAMWOWEU4Realm4PvP»: «CAMWOW»,
+ * the region in capitals and its number, «Realm» and its number, then letters or digits; 64 bytes at most). WoW Forever
+ * no longer tells the addon its realm, so one auction house reaches the panel under several names («CAMWOWEU4Realm4PvP»,
+ * «CAMWOWEU4Realm6PvP», the fallback «Forever»...). Only a name of this shape can be a faction's canonical market. */
+const REALM_CANDIDATE = /^CAMWOW[A-Z]+[0-9]+Realm[0-9]+[A-Za-z0-9]*$/;
+const FACTIONS = ["Alliance", "Horde"];
+/** The faction and the realm of a market: "Reino-Alliance" -> "Alliance" and "Reino" (a validated market always ends in
+ * -Alliance or -Horde). */
+const factionOf = market => market.slice(market.lastIndexOf("-") + 1);
+const realmOf = market => market.slice(0, market.lastIndexOf("-"));
+/** True for a market whose realm has the shape of a real one (and can name the faction's market). */
+export const candidateMarket = market => typeof market === "string" && MARKET_PATTERN.test(market) && realmOf(market).length <= 64 &&
+  REALM_CANDIDATE.test(realmOf(market));
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const encoder = new TextEncoder();
 
@@ -128,6 +154,8 @@ function json(data, status = 200, extra = {}) {
 }
 function fail(message, status = 400, headers = null) { const error = new Error(message); error.status = status; if (headers) error.headers = headers; throw error; }
 const isInt = (x, lo, hi) => Number.isSafeInteger(x) && x >= lo && x <= hi;
+/** The placeholders of an IN list: ["a", "b"] -> "?,?". */
+const marks = list => list.map(() => "?").join(",");
 const plainObject = value => !!value && typeof value === "object" && !Array.isArray(value);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const iso = seconds => isInt(seconds, 0, 99999999999) ? new Date(seconds * 1000).toISOString() : null;
@@ -169,6 +197,55 @@ function observersOf(m) {
   if (Array.isArray(m.observers)) return m;
   return {market: m.market, cut: m.cut, deposits: m.deposits, items: m.items.map(({id, name, cat, vendor}) => ({id, name, cat, vendor})),
     observers: [{obs: null, self: true, aliases: [], items: m.items.map(({id, days, points}) => ({id, days, points}))}]};
+}
+/** A validated upload as it would have come had each market been sent under the name the panel stores it with
+ * (resolve: name -> its faction's canonical market, or itself). Every market comes back in observer form with labels,
+ * the names it was sent under. Markets that end in the same one (an uploader's file can hold the old name and the new
+ * one) become one, read in a fixed order (the canonical name first, then the others by plain string comparison): the
+ * first cut that is not null; per item the first non-empty name, the first category ("otro" gives way to a real one, as
+ * GuildStore.planRows does) and the first known vendor price (0 is unknown); per deposit the first copper; the codes of
+ * the uploader's characters together; and per observer and item the days merged with especular.mergeDay and the points
+ * with the addon's point merge, as the store merges what it already holds. */
+export function foldUpload(upload, resolve) {
+  const groups = new Map();
+  for (const m of upload.markets) {
+    const market = resolve(m.market);
+    if (!groups.has(market)) groups.set(market, []);
+    groups.get(market).push(m);
+  }
+  const order = market => (x, y) => x.market === market ? -1 : y.market === market ? 1 : x.market < y.market ? -1 : x.market > y.market ? 1 : 0;
+  const markets = [...groups].map(([market, list]) => {
+    const parts = [...list].sort(order(market)).map(observersOf), labels = parts.map(m => m.market);
+    if (parts.length === 1) return {...parts[0], market, labels};
+    const items = new Map(), deposits = new Map(), observers = new Map();
+    let cut = null;
+    for (const m of parts) {
+      cut ??= m.cut;
+      for (const item of m.items) {
+        const prior = items.get(item.id);
+        items.set(item.id, prior ? {id: item.id, name: prior.name || item.name, cat: prior.cat === "otro" ? item.cat : prior.cat, vendor: prior.vendor || item.vendor}
+          : {id: item.id, name: item.name, cat: item.cat, vendor: item.vendor});
+      }
+      for (const deposit of m.deposits) if (!deposits.has(deposit.id + ":" + deposit.dur)) deposits.set(deposit.id + ":" + deposit.dur, deposit);
+      for (const o of m.observers) {
+        const key = o.self ? "" : o.obs;
+        if (!observers.has(key)) observers.set(key, {obs: o.obs, self: o.self, codes: [], series: new Map()});
+        const into = observers.get(key);
+        if (o.self) for (const code of [o.obs, ...o.aliases]) if (code !== null && !into.codes.includes(code)) into.codes.push(code);
+        for (const s of o.items) {
+          if (!into.series.has(s.id)) into.series.set(s.id, {days: new Map(), points: new Map()});
+          const series = into.series.get(s.id);
+          for (const r of s.days) series.days.set(r.d, mergeDay(series.days.get(r.d), r));
+          for (const p of s.points) series.points.set(p.t, mergePoint(series.points.get(p.t), p));
+        }
+      }
+    }
+    const observer = o => ({obs: o.self ? o.codes[0] ?? null : o.obs, self: o.self, aliases: o.self ? o.codes.slice(1) : [],
+      items: [...o.series].map(([id, s]) => ({id, days: [...s.days.values()].sort((x, y) => x.d - y.d), points: [...s.points.values()].sort((x, y) => x.t - y.t)}))});
+    const self = observers.get(""), mates = [...observers.values()].filter(o => !o.self).sort((x, y) => x.obs < y.obs ? -1 : 1);
+    return {market, cut, items: [...items.values()], deposits: [...deposits.values()], observers: [...(self ? [self] : []), ...mates].map(observer), labels};
+  });
+  return {...upload, markets};
 }
 
 async function readBody(request, limit, tooLarge = "Los datos superan el límite permitido.") {
@@ -559,6 +636,54 @@ export function textCell(value) {
 const intCell = value => Number.isSafeInteger(value) ? String(value) : "";
 const csvText = rows => "\uFEFF" + rows.map(row => row.join(";")).join("\r\n") + "\r\n";
 
+// ---- The statements that move one item of an old name (a) into the canonical market (c), GuildStore.foldItem. Each one
+// reads by primary key or index ranges (market and item; market, slot and item for the tables keyed by slot first), and
+// writes a canonical row only when the merge changes it. The *Merge ones take (canonical, item, old) or (canonical,
+// slots, item, old); *Drop removes the old rows that had a canonical twin (old, ..., canonical); *Move renames the rest.
+const SLOTS = "IN (SELECT value FROM json_each(?))";
+// The addon's point merge (mergePoint): lo = min, qty = max, qty5 of the cheaper, the sample with the larger dt (equal
+// dt: the larger sold) and a point without a sample never removes one.
+const SAMPLE = "a.dt IS NOT NULL AND (c.dt IS NULL OR a.dt>c.dt OR (a.dt=c.dt AND a.sold>c.sold))";
+const FOLD = Object.freeze({
+  // especular.mergeDay: an own record ("o") beats an import ("a") outright; same source: lo min, hi max, qty max, scans
+  // max, last of the record with more scans (equal scans: the later last).
+  daysMerge: `UPDATE guild_obs_day AS c SET lo=CASE WHEN c.src<>a.src THEN a.lo ELSE min(c.lo,a.lo) END,
+    hi=CASE WHEN c.src<>a.src THEN a.hi ELSE max(c.hi,a.hi) END,
+    last=CASE WHEN c.src<>a.src OR a.scans>c.scans OR (a.scans=c.scans AND a.last>c.last) THEN a.last ELSE c.last END,
+    qty=CASE WHEN c.src<>a.src THEN a.qty ELSE max(c.qty,a.qty) END, scans=CASE WHEN c.src<>a.src THEN a.scans ELSE max(c.scans,a.scans) END,
+    src=a.src, updated_at=max(c.updated_at,a.updated_at), uploaded_by=CASE WHEN a.updated_at>c.updated_at THEN a.uploaded_by ELSE c.uploaded_by END
+    FROM guild_obs_day AS a WHERE c.market=? AND c.item_id=? AND a.market=? AND a.item_id=c.item_id AND a.member_id=c.member_id AND a.day=c.day
+    AND ((c.src='a' AND a.src='o') OR (c.src=a.src AND (a.lo<c.lo OR a.hi>c.hi OR a.qty>c.qty OR a.scans>c.scans OR (a.scans=c.scans AND a.last>c.last))))
+    RETURNING day`,
+  daysDrop: `DELETE FROM guild_obs_day WHERE market=? AND item_id=? AND EXISTS (SELECT 1 FROM guild_obs_day c WHERE c.market=?
+    AND c.member_id=guild_obs_day.member_id AND c.item_id=guild_obs_day.item_id AND c.day=guild_obs_day.day) RETURNING day`,
+  daysMove: "UPDATE guild_obs_day SET market=? WHERE market=? AND item_id=? RETURNING day",
+  pointsMerge: `UPDATE guild_obs_point AS c SET lo=min(c.lo,a.lo), qty=max(c.qty,a.qty),
+    qty5=CASE WHEN a.lo<c.lo THEN a.qty5 WHEN a.lo=c.lo THEN max(c.qty5,a.qty5) ELSE c.qty5 END,
+    dt=CASE WHEN ${SAMPLE} THEN a.dt ELSE c.dt END, sold=CASE WHEN ${SAMPLE} THEN a.sold ELSE c.sold END, uploaded_by=a.uploaded_by
+    FROM guild_obs_point AS a WHERE c.market=? AND c.member_id ${SLOTS} AND c.item_id=? AND a.market=? AND a.member_id=c.member_id
+    AND a.item_id=c.item_id AND a.t=c.t AND (a.lo<c.lo OR a.qty>c.qty OR (a.lo=c.lo AND a.qty5>c.qty5) OR (${SAMPLE}))`,
+  pointsDrop: `DELETE FROM guild_obs_point WHERE market=? AND member_id ${SLOTS} AND item_id=? AND EXISTS (SELECT 1 FROM guild_obs_point c
+    WHERE c.market=? AND c.member_id=guild_obs_point.member_id AND c.item_id=guild_obs_point.item_id AND c.t=guild_obs_point.t) RETURNING t`,
+  pointsMove: `UPDATE guild_obs_point SET market=? WHERE market=? AND member_id ${SLOTS} AND item_id=? RETURNING t`,
+  // The newest LIMITS.pointsKept points of each slot and item, as applyMarket keeps them.
+  pointsTrim: `DELETE FROM guild_obs_point WHERE market=? AND member_id ${SLOTS} AND item_id=? AND t<(SELECT p.t FROM guild_obs_point p
+    WHERE p.market=guild_obs_point.market AND p.member_id=guild_obs_point.member_id AND p.item_id=guild_obs_point.item_id ORDER BY p.t DESC LIMIT 1 OFFSET ?)`,
+  depositsMerge: `UPDATE guild_deposits AS c SET copper=a.copper, updated_at=a.updated_at FROM guild_deposits AS a
+    WHERE c.market=? AND c.member_id ${SLOTS} AND c.item_id=? AND a.market=? AND a.member_id=c.member_id AND a.item_id=c.item_id
+    AND a.duration=c.duration AND a.updated_at>c.updated_at AND a.copper<>c.copper`,
+  depositsDrop: `DELETE FROM guild_deposits WHERE market=? AND member_id ${SLOTS} AND item_id=? AND EXISTS (SELECT 1 FROM guild_deposits c
+    WHERE c.market=? AND c.member_id=guild_deposits.member_id AND c.item_id=guild_deposits.item_id AND c.duration=guild_deposits.duration) RETURNING copper`,
+  depositsMove: `UPDATE guild_deposits SET market=? WHERE market=? AND member_id ${SLOTS} AND item_id=? RETURNING copper`,
+  vendorsMerge: `UPDATE guild_item_vendor AS c SET vendor=a.vendor FROM guild_item_vendor AS a WHERE c.market=? AND c.item_id=? AND a.market=?
+    AND a.member_id=c.member_id AND a.item_id=c.item_id AND a.vendor<>c.vendor
+    AND (SELECT last_upload_at FROM guild_member_markets WHERE market=a.market AND member_id=a.member_id) >
+      coalesce((SELECT last_upload_at FROM guild_member_markets WHERE market=c.market AND member_id=c.member_id), 0)`,
+  vendorsDrop: `DELETE FROM guild_item_vendor WHERE market=? AND item_id=? AND EXISTS (SELECT 1 FROM guild_item_vendor c WHERE c.market=?
+    AND c.member_id=guild_item_vendor.member_id AND c.item_id=guild_item_vendor.item_id) RETURNING vendor`,
+  vendorsMove: "UPDATE guild_item_vendor SET market=? WHERE market=? AND item_id=? RETURNING vendor"
+});
+
 // ---- SQLite persistence. Every method is synchronous; writes that belong together run in one transactionSync.
 export class GuildStore {
   constructor(ctx) {
@@ -566,6 +691,8 @@ export class GuildStore {
     this.ctx = ctx;
     this.sql = ctx.storage.sql;
     this.unsaved = 0;
+    this.folding = null;    // foldState(), read again after a failed transaction
+    this.foldIdle = null;   // the UTC day on which the next item of a fold no longer fits (foldRun)
     for (const statement of [
       `CREATE TABLE IF NOT EXISTS guild_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS guild_members (id INTEGER PRIMARY KEY, label TEXT NOT NULL, label_key TEXT NOT NULL UNIQUE,
@@ -647,6 +774,300 @@ export class GuildStore {
     };
     if (!missing().length) return;
     this.transaction(() => { for (const name of missing()) this.run(`ALTER TABLE guild_obs_point ADD COLUMN ${name} INTEGER`); });
+  }
+
+  // ---- One market per faction. One guild plays one world, so each faction has one auction house, but the game no
+  // longer tells the addon its realm and the same auction house reaches the panel under several names. Each faction gets
+  // one canonical market (settle); uploads under any other name of the faction are stored under it (foldUpload in
+  // ingest), what was stored under the other names before moves into it in bounded runs (foldRun), and every read
+  // resolves a name to it. No table changes: two keys of guild_meta per name (canonical:<faction>, fold:<name>).
+  // While a fold is pending, every path that meets an old name's rows takes its whole family (family, group): reads
+  // (itemRows, aggRows, pointRows, depositsFor, memberMarkets), purges, a mate's code bound to a member, item pruning and
+  // the items an upload may keep. What the fold cannot make equal to every upload having come under the canonical name:
+  // what the previous code dropped under a second name (days before that name's 30-day backfill, and the deposits,
+  // vendor prices and points of an item that name did not hold yet); when and by whom a merged row or name was last
+  // written (updated_at, uploaded_by, name_by), and so what a purge takes of it (while the fold is pending the two copies
+  // are still apart and a purge takes only the purged member's); the scans and last of a relayed mate's day; the item
+  // name, category, vendor price, deposit and cut chosen between two names (GuildStore.foldItem, finishFold); which
+  // extras the item cap keeps (the canonical market's first); where a purge made before the faction had a canonical
+  // market saw a relayed mate (it went name by name: a sighting went from a name left without rows of the mate though
+  // another name still had some, while under one name it stays with the first day and newest sighting of rows the purge
+  // took), so after the fold that mate's sighting may be older and the freshness counts (observers, aportan) may leave
+  // it out until it is seen again; and, until an item moves, its days held under two names
+  // (aggRows shows the one of more persons), its name and shared vendor price (the canonical market's row) and the
+  // newest-400 trim of its points.
+  /** {canonical: faction -> market, records: name -> fold record, pending: name -> record still moving, settled}, read
+   * once per instance (this.folding); a failed transaction drops it so it is read again. */
+  foldState() {
+    if (this.folding) return this.folding;
+    const canonical = new Map(), records = new Map();
+    for (const r of this.rows("SELECT key,value FROM guild_meta WHERE key LIKE 'canonical:%' OR key LIKE 'fold:%'")) {
+      if (r.key.startsWith("canonical:")) canonical.set(r.key.slice("canonical:".length), r.value);
+      else records.set(r.key.slice("fold:".length), JSON.parse(r.value));
+    }
+    const pending = new Map([...records].filter(([, r]) => r.finished === null));
+    return this.folding = {canonical, records, pending, settled: false};
+  }
+  /** The market a name is stored and shown under: its faction's canonical market once there is one, else the name. */
+  resolve(market) { return this.foldState().canonical.get(factionOf(market)) ?? market; }
+  /** A market and the names whose rows are still moving into it (the reads take their rows with it meanwhile). */
+  group(market) {
+    return [market, ...[...this.foldState().pending.values()].filter(r => r.to === market).map(r => r.from).sort()];
+  }
+  /** Every name that is one market with this one: the group of its canonical market (just the name when nothing folds).
+   * While a fold is pending, what a name held of an item may already be under any of them. */
+  family(market) {
+    const names = this.group(this.resolve(market));
+    return names.includes(market) ? names : [...names, market];
+  }
+  /** Every market with any stored row, each read with an index seek (a loose index scan), never a whole table. */
+  storedMarkets() {
+    const out = new Set();
+    for (const table of ["guild_member_markets", "guild_observer_markets", "guild_items", "guild_obs_day", "guild_obs_point"]) {
+      for (const r of this.rows(`WITH RECURSIVE m(market) AS (SELECT min(market) FROM ${table} UNION ALL
+        SELECT (SELECT min(market) FROM ${table} WHERE market>m.market) FROM m WHERE m.market IS NOT NULL)
+        SELECT market FROM m WHERE market IS NOT NULL`)) out.add(r.market);
+    }
+    return [...out].sort();
+  }
+  /** Chooses a faction's canonical market the first time it is needed and starts folding the faction's other names
+   * into it. It is the smallest name (plain string comparison, like the addon's Lua) of the shape of a real realm
+   * (candidateMarket) among the faction's markets with data and the markets of the upload being stored (labels), which
+   * is also the name the addon 0.6.1 makes the guild's clients agree on. It is written once (guild_meta
+   * canonical:<faction>) and never changes by itself: a later name, even a smaller one such as the typo
+   * «CAMWOWEU4Realm04PvP», is folded into it like «Forever». A faction without such a name keeps its markets as they are
+   * until one comes. Every other market of the faction with data gets a fold record (guild_meta fold:<name>, JSON {from,
+   * to, started, finished, rows, dropped}): foldRun moves its rows and fills in rows (per table, the rows of the old name
+   * that ended in the canonical market), dropped (items left out by the item cap) and finished. Runs in the caller's
+   * transaction. Once settled, only an upload that brings the first candidate of a faction reads the markets again (no
+   * stored market can be one: it would have been chosen). */
+  settle(nowSec, labels = []) {
+    const state = this.foldState();
+    if (state.settled && !labels.some(market => candidateMarket(market) && !state.canonical.has(factionOf(market)))) return;
+    const stored = this.storedMarkets();
+    for (const faction of FACTIONS) {
+      const mine = stored.filter(market => factionOf(market) === faction);
+      let canonical = state.canonical.get(faction);
+      if (!canonical) {
+        const candidates = [...mine, ...labels.filter(market => factionOf(market) === faction)].filter(candidateMarket);
+        if (!candidates.length) continue;
+        canonical = candidates.reduce((x, y) => y < x ? y : x);
+        this.run("INSERT OR REPLACE INTO guild_meta(key,value) VALUES (?,?)", "canonical:" + faction, canonical);
+        state.canonical.set(faction, canonical);
+      }
+      for (const from of mine) {
+        if (from === canonical || state.pending.has(from)) continue;
+        // A finished name with rows again (written by older code) folds again, adding to its record.
+        const record = state.records.get(from) ?? {from, to: canonical, started: nowSec, finished: null, rows: {}, dropped: []};
+        Object.assign(record, {to: canonical, finished: null});
+        this.saveFold(record);
+        state.records.set(from, record);
+        state.pending.set(from, record);
+      }
+    }
+    state.settled = true;
+  }
+  saveFold(record) { this.run("INSERT OR REPLACE INTO guild_meta(key,value) VALUES (?,?)", "fold:" + record.from, JSON.stringify(record)); }
+
+  /** One bounded run of the pending folds, in one transaction: whole items move from the old names (in plain string
+   * order) into their canonical market (foldItem), and a name without rows left gets its small tables merged and its
+   * record finished (finishFold). The share is what is left of LIMITS.foldShare of the day's budget (every row written
+   * today counts, the uploads' too); the run's room is `cap` rows, or the share if that is less, and an item moves only
+   * if its rows (foldCost) fit what is left of the room. So that every fold ends, the first item of a run has two ways
+   * past the room (items that still fit may follow it in the same run):
+   * - an item bigger than `cap` (a long history seen by many) moves if it fits the share;
+   * - an item bigger than the whole share moves whatever it costs if nothing has been written yet that UTC day
+   *   (writesToday 0: the day's first request, before anything else), so one such item at most a day.
+   * The fold thus writes at most its share of a day (give or take the few rows, not counted ahead, that end a name and
+   * clear the market's caches) and the uploads keep the rest, except on a day whose first request moves an item bigger
+   * than the share: that day the uploads keep what is left of the budget after it, possibly nothing. With the default
+   * budget (its half is 20000 rows) that takes an item with some 5000 rows (the days, points and vendor prices of
+   * everyone who saw it); with GUILD_WRITE_ROWS_PER_DAY at its minimum (1000), some 100. A big history moves over days
+   * or weeks (README), and meanwhile the reads take the rows still under the old names (itemRows, aggRows...). Once
+   * the next item does not move in an empty run, it waits for the next UTC day (the share only shrinks, and the day
+   * already has writes), without reading anything more that day. The rows still under an old name are the cursor: a run
+   * that fails changes nothing and a repeated run moves nothing twice. Returns {items, finished} (the names finished
+   * now), or null when nothing is pending. */
+  foldRun(nowSec, {budget = Infinity, cap = LIMITS.foldRowsPerRun} = {}) {
+    const state = this.foldState(), day = utcDay(nowSec);
+    if (!state.pending.size) return null;
+    if (this.foldIdle === day) return {items: 0, finished: []};
+    const written = this.writesToday(nowSec), share = Math.floor(budget * LIMITS.foldShare) - written, room = Math.min(cap, share);
+    if (!(room > 0)) return {items: 0, finished: []};
+    const start = this.unsaved;
+    let idle = false;
+    try {
+      const result = this.transaction(() => {
+        const out = {items: 0, finished: []}, persons = this.persons(), touched = new Set();
+        let full = false;
+        for (const record of [...state.pending.values()].sort((x, y) => x.from < y.from ? -1 : 1)) {
+          const slots = JSON.stringify(this.foldSlots(record.from)), seen = new Set(), was = JSON.stringify(record);
+          for (;;) {
+            const id = this.nextFoldItem(record.from);
+            if (id === null) { this.finishFold(record, nowSec); out.finished.push(record.from); break; }
+            // Every item leaves the old name entirely; one that came back would never end the run.
+            if (seen.has(id)) throw new Error(`fold ${record.from}: item ${id} did not move`);
+            const cost = this.foldCost(record.from, id, slots);
+            if (this.unsaved - start + cost > room && !(out.items === 0 && (cost <= share || written === 0))) { full = true; break; }
+            seen.add(id);
+            this.foldItem(record, id, slots, persons);
+            touched.add(record.to);
+            out.items++;
+          }
+          if (JSON.stringify(record) !== was) this.saveFold(record);
+          if (full) break;
+        }
+        idle = full && out.items === 0;
+        for (const market of touched) {
+          this.run("DELETE FROM guild_summary_cache WHERE market=?", market);
+          this.run("DELETE FROM guild_timing_cache WHERE market=?", market);
+        }
+        return out;
+      });
+      if (idle) this.foldIdle = day;
+      return result;
+    } catch (error) {
+      this.unsaved = start;
+      this.folding = null;
+      throw error;
+    }
+  }
+  /** What moving one item of a name writes at most, in rows as Cloudflare counts them (a row and each of its index
+   * entries), counted by primary key and index ranges: per day, point and vendor price four (the row moved with its two
+   * index entries, or its canonical twin rewritten and the old row deleted with them), per deposit three, per aggregate
+   * six (the old one goes, the canonical market's is written again) and four for the item row and its shared vendor
+   * price. A point trimmed past LIMITS.pointsKept is not counted (that takes more than a month of a dozen scans a day). */
+  foldCost(market, id, slots) {
+    const n = (query, ...bindings) => this.rows(query, ...bindings)[0].n;
+    const rows = n("SELECT count(*) AS n FROM guild_obs_day WHERE market=? AND item_id=?", market, id)
+      + n(`SELECT count(*) AS n FROM guild_obs_point WHERE market=? AND member_id ${SLOTS} AND item_id=?`, market, slots, id)
+      + n("SELECT count(*) AS n FROM guild_item_vendor WHERE market=? AND item_id=?", market, id);
+    return 4 * rows + 3 * n(`SELECT count(*) AS n FROM guild_deposits WHERE market=? AND member_id ${SLOTS} AND item_id=?`, market, slots, id)
+      + 6 * n("SELECT count(*) AS n FROM guild_day_agg WHERE market=? AND item_id=?", market, id) + 4;
+  }
+  /** The observer slots with rows under a name (loose index scans of the primary keys): per item, points, deposits and
+   * vendor prices are then read by primary key ranges, slot by slot, never by scanning the name's rows. */
+  foldSlots(market) {
+    const out = new Set();
+    for (const table of ["guild_obs_day", "guild_obs_point", "guild_deposits", "guild_item_vendor"]) {
+      for (const r of this.rows(`WITH RECURSIVE s(slot) AS (SELECT min(member_id) FROM ${table} WHERE market=? UNION ALL
+        SELECT (SELECT min(member_id) FROM ${table} WHERE market=? AND member_id>s.slot) FROM s WHERE s.slot IS NOT NULL)
+        SELECT slot FROM s WHERE slot IS NOT NULL`, market, market)) out.add(r.slot);
+    }
+    return [...out].sort((x, y) => x - y);
+  }
+  /** The next item to move: the name's items in the order they arrived (first_seen, then id), so the item cap admits
+   * them as the uploads would have; then any row left without its item (a point of a pruned item, for instance). */
+  nextFoldItem(market) {
+    const item = this.rows("SELECT item_id FROM guild_items WHERE market=? ORDER BY first_seen,item_id LIMIT 1", market)[0];
+    if (item) return item.item_id;
+    for (const table of ["guild_obs_day", "guild_obs_point", "guild_deposits", "guild_item_vendor", "guild_day_agg"]) {
+      const row = this.rows(`SELECT item_id FROM ${table} WHERE market=? LIMIT 1`, market)[0];
+      if (row) return row.item_id;
+    }
+    return null;
+  }
+  /** Moves one item of an old name into the canonical market, every row as if it had been uploaded there, and leaves
+   * nothing of it under the old name. The rule per table follows its primary key:
+   * - guild_items (market, item): a new item keeps its row (watchlist items always fit; an extra only while the market
+   *   has fewer than 300 - 161, else the item and its rows are dropped, as ingest skips an extra that does not fit);
+   *   one already there keeps the earliest first_seen, the name of the row seen first if it has one, the watchlist flag
+   *   and category if either has it, else the first category that is not "otro"; its vendor price is shared again.
+   * - guild_obs_day (market, slot, item, day): especular.mergeDay of both (updated_at and uploaded_by of the later one).
+   * - guild_obs_point (market, slot, item, t): the addon's point merge (mergePoint; uploaded_by of the old name when it
+   *   changes the point), then each slot keeps its newest LIMITS.pointsKept points of the item, as after an upload.
+   * - guild_deposits (market, member, item, duration): the copper written last (updated_at).
+   * - guild_item_vendor (market, member, item): the price of the name the member uploaded to last.
+   * - guild_day_agg (market, item, day): the old name's go; the canonical market's are recomputed for every day whose
+   *   rows changed, from all of its rows (aggregate). */
+  foldItem(record, id, slots, persons) {
+    const {from, to} = record, count = (table, n) => { if (n) record.rows[table] = (record.rows[table] ?? 0) + n; };
+    const read = market => this.rows("SELECT name,category,watch,first_seen,name_by FROM guild_items WHERE market=? AND item_id=?", market, id)[0];
+    const old = read(from), current = read(to);
+    if (!current) {
+      const extras = this.rows("SELECT count(*) AS n FROM guild_items WHERE market=? AND watch=0", to)[0].n;
+      if (!old || !(WATCH.has(id) || old.watch === 1 || extras < LIMITS.itemsPerMarket - WATCH.size)) return this.dropFoldItem(record, id, slots, !!old);
+      count("guild_items", this.rows("UPDATE guild_items SET market=? WHERE market=? AND item_id=? RETURNING item_id", to, from, id).length);
+    } else if (old) {
+      const first = old.first_seen < current.first_seen ? old : current, second = first === old ? current : old;
+      const watch = Math.max(old.watch, current.watch);
+      const next = {name: first.name || second.name, name_by: first.name ? first.name_by : second.name_by, watch,
+        category: watch ? (current.watch ? current : old).category : first.category !== "otro" ? first.category : second.category,
+        first_seen: Math.min(old.first_seen, current.first_seen)};
+      if (Object.keys(next).some(key => next[key] !== current[key])) {
+        this.run("UPDATE guild_items SET name=?,category=?,watch=?,first_seen=?,name_by=? WHERE market=? AND item_id=?",
+          next.name, next.category, next.watch, next.first_seen, next.name_by, to, id);
+      }
+      count("guild_items", this.rows("DELETE FROM guild_items WHERE market=? AND item_id=? RETURNING item_id", from, id).length);
+    }
+    const days = new Set(), add = rows => { for (const r of rows) days.add(r.day); return rows.length; };
+    // Rows of both names: the canonical row takes the merge (only when it changes), then the old one goes.
+    add(this.rows(FOLD.daysMerge, to, id, from));
+    count("guild_obs_day", this.rows(FOLD.daysDrop, from, id, to).length + add(this.rows(FOLD.daysMove, to, from, id)));
+    this.rows(FOLD.pointsMerge, to, slots, id, from);
+    count("guild_obs_point", this.rows(FOLD.pointsDrop, from, slots, id, to).length + this.rows(FOLD.pointsMove, to, from, slots, id).length);
+    this.run(FOLD.pointsTrim, to, slots, id, LIMITS.pointsKept - 1);
+    this.run(FOLD.depositsMerge, to, slots, id, from);
+    count("guild_deposits", this.rows(FOLD.depositsDrop, from, slots, id, to).length + this.rows(FOLD.depositsMove, to, from, slots, id).length);
+    this.run(FOLD.vendorsMerge, to, id, from);
+    count("guild_item_vendor", this.rows(FOLD.vendorsDrop, from, id, to).length + this.rows(FOLD.vendorsMove, to, from, id).length);
+    this.run("DELETE FROM guild_day_agg WHERE market=? AND item_id=?", from, id);
+    this.shareVendor(to, id);
+    if (days.size) this.aggregate(to, id, days, persons);
+  }
+  /** An item the canonical market has no room for (or rows without any item): every row of it under the old name goes. */
+  dropFoldItem(record, id, slots, item) {
+    let rows = 0;
+    for (const [query, ...bindings] of [["DELETE FROM guild_obs_day WHERE market=? AND item_id=? RETURNING day", record.from, id],
+      [`DELETE FROM guild_obs_point WHERE market=? AND member_id IN (SELECT value FROM json_each(?)) AND item_id=? RETURNING t`, record.from, slots, id],
+      [`DELETE FROM guild_deposits WHERE market=? AND member_id IN (SELECT value FROM json_each(?)) AND item_id=? RETURNING copper`, record.from, slots, id],
+      ["DELETE FROM guild_item_vendor WHERE market=? AND item_id=? RETURNING vendor", record.from, id],
+      ["DELETE FROM guild_day_agg WHERE market=? AND item_id=? RETURNING day", record.from, id],
+      ["DELETE FROM guild_items WHERE market=? AND item_id=? RETURNING item_id", record.from, id]]) rows += this.rows(query, ...bindings).length;
+    if (item) record.dropped.push(id);
+    if (rows) record.rows.dropped = (record.rows.dropped ?? 0) + rows;
+  }
+  /** The end of a name: its members' upload records (earliest since, newest upload and addon, the cut of the newest
+   * upload that reported one, the canonical row first on a tie, as memberMarkets reads them meanwhile) and where its
+   * relayed observers were seen (earliest first day, newest sighting) join the canonical market's, and nothing is left
+   * under the name. */
+  finishFold(record, nowSec) {
+    const {from, to} = record, count = (table, n) => { if (n) record.rows[table] = (record.rows[table] ?? 0) + n; };
+    count("guild_member_markets", this.rows(`UPDATE guild_member_markets AS c SET since=min(c.since,a.since),
+      cut=CASE WHEN a.last_upload_at>c.last_upload_at THEN coalesce(a.cut,c.cut) ELSE coalesce(c.cut,a.cut) END,
+      addon=CASE WHEN a.last_upload_at>c.last_upload_at THEN a.addon ELSE c.addon END, last_upload_at=max(c.last_upload_at,a.last_upload_at)
+      FROM guild_member_markets AS a WHERE c.market=? AND a.market=? AND a.member_id=c.member_id RETURNING member_id`, to, from).length);
+    this.run("DELETE FROM guild_member_markets WHERE market=? AND member_id IN (SELECT member_id FROM guild_member_markets WHERE market=?)", from, to);
+    count("guild_member_markets", this.rows("UPDATE guild_member_markets SET market=? WHERE market=? RETURNING member_id", to, from).length);
+    count("guild_observer_markets", this.rows(`UPDATE guild_observer_markets AS c SET first_day=min(c.first_day,a.first_day),
+      last_by=CASE WHEN a.last_seen>c.last_seen THEN a.last_by ELSE c.last_by END, last_seen=max(c.last_seen,a.last_seen)
+      FROM guild_observer_markets AS a WHERE c.market=? AND a.market=? AND a.slot=c.slot RETURNING slot`, to, from).length);
+    this.run("DELETE FROM guild_observer_markets WHERE market=? AND slot IN (SELECT slot FROM guild_observer_markets WHERE market=?)", from, to);
+    count("guild_observer_markets", this.rows("UPDATE guild_observer_markets SET market=? WHERE market=? RETURNING slot", to, from).length);
+    for (const market of [from, to]) {
+      this.run("DELETE FROM guild_summary_cache WHERE market=?", market);
+      this.run("DELETE FROM guild_timing_cache WHERE market=?", market);
+    }
+    record.finished = nowSec;
+    this.foldState().pending.delete(from);
+  }
+  /** The rows of guild_member_markets of a market and of the names still folding into it (group), one per member, as
+   * finishFold will merge them: the earliest since, the newest upload and its addon, and the cut of the newest upload
+   * that reported one (on a tie the canonical market's row first, then the names in order). Just the market's own rows
+   * once nothing is pending. memberId: only that member's. */
+  memberMarkets(market, memberId = null) {
+    const names = this.group(market);
+    const rows = this.rows(`SELECT market,member_id,cut,addon,last_upload_at,since FROM guild_member_markets WHERE market IN (${marks(names)})
+      ${memberId === null ? "" : "AND member_id=?"}`, ...names, ...(memberId === null ? [] : [memberId]));
+    if (names.length === 1) return rows;
+    const rank = new Map(names.map((name, i) => [name, i])), out = new Map();
+    rows.sort((x, y) => y.last_upload_at - x.last_upload_at || rank.get(x.market) - rank.get(y.market));
+    for (const r of rows) {
+      const prior = out.get(r.member_id);
+      if (!prior) out.set(r.member_id, {...r, market});
+      else { prior.since = Math.min(prior.since, r.since); prior.cut ??= r.cut; }
+    }
+    return [...out.values()];
   }
 
   /** Every statement runs to the end and its cursor.rowsWritten (Cloudflare's billed rows, index entries included) is
@@ -775,8 +1196,12 @@ export class GuildStore {
         const items = touched.get(market);
         for (const r of rows) { if (!items.has(r.item_id)) items.set(r.item_id, new Set()); items.get(r.item_id).add(r.day); }
       };
-      const uploaded = this.rows("SELECT market FROM guild_member_markets WHERE member_id=?", id).map(r => r.market);
-      const relayedInto = this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", id).map(r => r.market);
+      // While a fold is pending, the rows a name held may already be under its canonical market or another name folding
+      // into it, while the member's upload records and the sightings stay under the name until it finishes: each market
+      // found here stands for its whole family.
+      const every = markets => [...new Set(markets.flatMap(market => this.family(market)))];
+      const uploaded = every(this.rows("SELECT market FROM guild_member_markets WHERE member_id=?", id).map(r => r.market));
+      const relayedInto = every(this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", id).map(r => r.market));
       for (const market of new Set([...uploaded, ...relayedInto])) {
         touch(market, this.rows("SELECT item_id,day FROM guild_obs_day WHERE market=? AND member_id=?", market, id));
         purged += this.rows("DELETE FROM guild_obs_day WHERE market=? AND member_id=? RETURNING day", market, id).length;
@@ -784,7 +1209,11 @@ export class GuildStore {
         purged += this.rows("DELETE FROM guild_deposits WHERE market=? AND member_id=? RETURNING copper", market, id).length;
       }
       // What this member relayed of guild mates (rows in another member's slot stay: they are that member's own).
+      const mates = new Map();
       for (const {market, slot} of this.rows("SELECT market,slot FROM guild_observer_markets WHERE slot>=? ORDER BY market,slot", RELAYED_SLOT_BASE)) {
+        for (const name of this.family(market)) mates.set(name + "|" + slot, {market: name, slot});
+      }
+      for (const {market, slot} of mates.values()) {
         const days = this.rows("DELETE FROM guild_obs_day WHERE market=? AND member_id=? AND uploaded_by=? RETURNING item_id,day", market, slot, id);
         touch(market, days);
         purged += days.length + this.rows("DELETE FROM guild_obs_point WHERE market=? AND member_id=? AND uploaded_by=? RETURNING t", market, slot, id).length;
@@ -792,7 +1221,7 @@ export class GuildStore {
       // A relayed code bound to this member is one of their characters: what anyone relayed of it goes too (as when the
       // character was first seen as their own), and all the member's codes are forgotten.
       for (const {slot} of this.rows("SELECT slot FROM guild_observers WHERE member_id=? AND slot>=?", id, RELAYED_SLOT_BASE)) {
-        for (const {market} of this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", slot)) {
+        for (const market of every(this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", slot).map(r => r.market))) {
           const days = this.rows("DELETE FROM guild_obs_day WHERE market=? AND member_id=? RETURNING item_id,day", market, slot);
           touch(market, days);
           purged += days.length + this.rows("DELETE FROM guild_obs_point WHERE market=? AND member_id=? RETURNING t", market, slot).length;
@@ -800,9 +1229,14 @@ export class GuildStore {
       }
       this.run("DELETE FROM guild_observers WHERE member_id=?", id);
       this.run("DELETE FROM guild_observers WHERE slot=?", id);
-      this.run(`DELETE FROM guild_observer_markets WHERE NOT EXISTS (SELECT 1 FROM guild_obs_day o WHERE o.market=guild_observer_markets.market
-        AND o.member_id=guild_observer_markets.slot) AND NOT EXISTS (SELECT 1 FROM guild_obs_point p WHERE p.market=guild_observer_markets.market
-        AND p.member_id=guild_observer_markets.slot)`);
+      // A sighting goes once its slot has no row left in the market, under any name of its family (a mate whose rows
+      // already moved into the canonical market keeps its sighting under the old name until that name finishes).
+      for (const {market} of this.rows("SELECT DISTINCT market FROM guild_observer_markets")) {
+        const names = this.family(market);
+        this.run(`DELETE FROM guild_observer_markets WHERE market=? AND NOT EXISTS (SELECT 1 FROM guild_obs_day o WHERE o.market IN (${marks(names)})
+          AND o.member_id=guild_observer_markets.slot) AND NOT EXISTS (SELECT 1 FROM guild_obs_point p WHERE p.market IN (${marks(names)})
+          AND p.member_id=guild_observer_markets.slot)`, market, ...names, ...names);
+      }
       for (const market of uploaded) {
         // A name this member gave is cleared; the next upload of the item names it again.
         this.run("UPDATE guild_items SET name='',name_by=NULL WHERE market=? AND name_by=?", market, id);
@@ -899,8 +1333,41 @@ export class GuildStore {
    * (LIMITS.relayBudgetShare) is reported as CUOTA, one that would take this upload past LIMITS.relayRowsPerUpload as
    * ENVIO (the first mate of an upload always fits that cap), and the next ones are still tried. Both come again with
    * a later upload. Then the plan is written, the
-   * touched day aggregates are recomputed and the summaries of changed markets are dropped. Returns the report. */
-  ingest(upload, {member, digest, bytes, nowSec, T, budget = Infinity}) {
+   * touched day aggregates are recomputed and the summaries of changed markets are dropped. Returns the report.
+   * Every market is stored under its faction's canonical market (settle, foldUpload), chosen now if this upload is the
+   * first to need it; the report still has one entry per market sent, under the name it was sent with (postedEntries).
+   * A refused upload undoes that choice with the caller's transaction, and the cached state is read again. */
+  ingest(upload, options) {
+    try {
+      this.settle(options.nowSec, upload.markets.map(m => m.market));
+      const report = this.ingestMarkets(foldUpload(upload, market => this.resolve(market)), options);
+      return {...report, markets: this.postedEntries(upload, report.markets)};
+    } catch (error) {
+      this.folding = null;
+      throw error;
+    }
+  }
+  /** The report's markets as the uploader reads them: one entry per market of the upload, in its order and under the name
+   * it was sent with, because the uploaders already on the members' PCs find their entry by that name to learn what the
+   * panel skipped (pc_sync/hermandad.py accepted_progress: a skipped mate or item is sent again later, everything else
+   * counts as stored). storedIn: the market it was stored under, when it is another name. Names of one upload stored
+   * together share the counts of that market, and each lists only the items, mates and own codes sent under it among
+   * what was skipped or in conflict. An entry stored under its own name, alone, is the one ingestMarkets wrote. */
+  postedEntries(upload, entries) {
+    const stored = new Map(entries.map(e => [e.market, e])), sent = new Map();
+    for (const m of upload.markets) sent.set(this.resolve(m.market), (sent.get(this.resolve(m.market)) ?? 0) + 1);
+    return upload.markets.map(m => {
+      const to = this.resolve(m.market), entry = stored.get(to);
+      if (to === m.market && sent.get(to) === 1) return entry;
+      const observers = m.observers ?? [], ids = new Set(m.items.map(item => item.id));
+      const mates = new Set(observers.filter(o => !o.self).map(o => o.obs)), own = new Set(observers.filter(o => o.self).flatMap(o => [o.obs, ...o.aliases]));
+      return {...entry, market: m.market, skippedItems: entry.skippedItems.filter(id => ids.has(id)),
+        ...(entry.skippedObservers ? {skippedObservers: entry.skippedObservers.filter(o => mates.has(o.obs)),
+          selfConflicts: entry.selfConflicts.filter(code => own.has(code))} : {}),
+        ...(to !== m.market ? {storedIn: to} : {})};
+    });
+  }
+  ingestMarkets(upload, {member, digest, bytes, nowSec, T, budget = Infinity}) {
     // The daily retention runs first, so the first upload of the day already sees the slots of pruned items.
     this.retain(T, nowSec);
     // Days before the launch window, past retention or before the member's backfill limit, and points older than
@@ -968,9 +1435,11 @@ export class GuildStore {
 
   /** The plan of one market of an upload, before any row is read; null when the market is skipped. */
   openMarket(m, entry, {member, T, added}) {
-    const known = this.rows("SELECT cut,since FROM guild_member_markets WHERE market=? AND member_id=?", m.market, member.memberId)[0];
+    // What the member uploaded under the names still folding into this market counts as uploaded here (memberMarkets).
+    const known = this.memberMarkets(m.market, member.memberId)[0];
     if (!known && !this.marketKnown(m.market)) {
-      if (this.rows("SELECT count(DISTINCT market) AS n FROM guild_member_markets")[0].n + added.size >= LIMITS.markets) {
+      const markets = new Set(this.rows("SELECT DISTINCT market FROM guild_member_markets").map(r => this.resolve(r.market)));
+      if (markets.size + added.size >= LIMITS.markets) {
         entry.skipped = "LIMITE_DE_MERCADOS";
         return null;
       }
@@ -1009,7 +1478,10 @@ export class GuildStore {
         st.member = memberId;
         st.bind = true;
         scope.bindRows += 2;
-        for (const {market} of this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", st.slot)) {
+        // While a fold is pending, the mate may be seen under an old name whose items already moved: every name of the
+        // family is recomputed (GuildStore.family).
+        const markets = new Set(this.rows("SELECT market FROM guild_observer_markets WHERE slot=?", st.slot).flatMap(r => this.family(r.market)));
+        for (const market of markets) {
           if (!scope.rebind.has(market)) scope.rebind.set(market, new Map());
           const items = scope.rebind.get(market);
           for (const r of this.rows("SELECT item_id,day FROM guild_obs_day WHERE market=? AND member_id=?", market, st.slot)) {
@@ -1073,6 +1545,9 @@ export class GuildStore {
     const items = plan.items = new Map(this.rows("SELECT item_id,name,category,vendor,watch,name_by FROM guild_items WHERE market=?", m.market).map(r => [r.item_id, r]));
     const vendors = new Map(this.rows("SELECT item_id,vendor FROM guild_item_vendor WHERE market=? AND member_id=?", m.market, memberId).map(r => [r.item_id, r.vendor]));
     let extras = [...items.values()].filter(r => !r.watch).length;
+    // While names fold into this market, an item one of them still holds is already the market's (it moves in later, and
+    // GuildStore.foldItem merges both): it needs no day in this upload, as when every upload had come under this name.
+    const held = new Set(this.group(m.market).slice(1).flatMap(name => this.rows("SELECT item_id FROM guild_items WHERE market=?", name).map(r => r.item_id)));
     const none = {days: [], points: []};
     const own = new Map((plan.own?.items ?? []).map(s => [s.id, {days: s.days.filter(r => r.d >= firstDay), points: s.points.filter(p => p.t >= oldestPoint)}]));
     // A mate's series: watchlist items only (the addon never shares anything else), days from T-14, points of 14 days.
@@ -1085,11 +1560,11 @@ export class GuildStore {
       const watchCat = WATCH.get(item.id), prior = items.get(item.id), mine = own.get(item.id) ?? none;
       if (!prior) {
         // A new item needs a day to store: without one it would hold a slot (and a name) with nothing to show.
-        const sources = mates.filter(part => part.series.get(item.id)?.days.length > 0);
-        if (!mine.days.length && !sources.length) continue;
+        const sources = mates.filter(part => part.series.get(item.id)?.days.length > 0), kept = mine.days.length > 0 || held.has(item.id);
+        if (!kept && !sources.length) continue;
         if (!watchCat && extras >= LIMITS.itemsPerMarket - WATCH.size) { entry.skippedItems.push(item.id); continue; }
         if (!watchCat) extras++;
-        plan.inserts.push({id: item.id, name: item.name, cat: watchCat ?? item.cat, vendor: item.vendor, watch: watchCat ? 1 : 0, own: mine.days.length > 0, sources});
+        plan.inserts.push({id: item.id, name: item.name, cat: watchCat ?? item.cat, vendor: item.vendor, watch: watchCat ? 1 : 0, kept, sources});
       } else {
         // The first non-empty name wins, watchlist categories are fixed and an extra only leaves "otro" for a real
         // category: one member cannot rename an item for everyone, and clients in other languages do not flip it.
@@ -1173,7 +1648,7 @@ export class GuildStore {
   /** After the budget decided which mates are written: drops a new item that only a skipped mate had a day for, and
    * merges the rows of the uploader and of every written mate per slot (two codes can share one: a member's alts). */
   finishPlan(plan) {
-    const dropped = new Set(plan.inserts.filter(x => !x.own && !x.sources.some(part => !part.skipped)).map(x => x.id));
+    const dropped = new Set(plan.inserts.filter(x => !x.kept && !x.sources.some(part => !part.skipped)).map(x => x.id));
     if (dropped.size) {
       plan.inserts = plan.inserts.filter(x => !dropped.has(x.id));
       plan.vendors = plan.vendors.filter(x => !dropped.has(x.id));
@@ -1348,14 +1823,24 @@ export class GuildStore {
     this.run("INSERT OR REPLACE INTO guild_meta(key,value) VALUES ('retention_day',?)", String(T));
   }
   /** Items without any stored day (after the retention or a purge) give back their slot and their name, with their
-   * deposits and vendor prices. A point of such an item, if any is left, is shown nowhere and ages out in 28 days. */
+   * deposits and vendor prices. A point of such an item, if any is left, is shown nowhere and ages out in 28 days.
+   * While a fold is pending, a day under any name of the item's market (GuildStore.family) keeps it: an item an upload
+   * stored in the canonical market may still have its days under the old name, and the other way round. */
   pruneItems() {
+    const kin = new Map();
+    for (const {to} of this.foldState().pending.values()) {
+      const names = this.group(to);
+      for (const a of names) for (const b of names) if (a !== b) kin.set(a + "|" + b, [a, b]);
+    }
     const gone = this.rows(`DELETE FROM guild_items WHERE NOT EXISTS (SELECT 1 FROM guild_obs_day o
-      WHERE o.market=guild_items.market AND o.item_id=guild_items.item_id) RETURNING market`);
+      WHERE o.market=guild_items.market AND o.item_id=guild_items.item_id) AND NOT EXISTS (SELECT 1 FROM json_each(?) k
+      JOIN guild_obs_day o ON o.market=json_extract(k.value,'$[1]') AND o.item_id=guild_items.item_id
+      WHERE json_extract(k.value,'$[0]')=guild_items.market) RETURNING market`, JSON.stringify([...kin.values()]));
     if (!gone.length) return 0;
     this.run(`DELETE FROM guild_deposits WHERE NOT EXISTS (SELECT 1 FROM guild_items i WHERE i.market=guild_deposits.market AND i.item_id=guild_deposits.item_id)`);
     this.run(`DELETE FROM guild_item_vendor WHERE NOT EXISTS (SELECT 1 FROM guild_items i WHERE i.market=guild_item_vendor.market AND i.item_id=guild_item_vendor.item_id)`);
-    for (const market of new Set(gone.map(r => r.market))) {
+    // The canonical market shows the items of the names folding into it too (GuildStore.itemRows).
+    for (const market of new Set(gone.flatMap(r => [r.market, this.resolve(r.market)]))) {
       this.run("DELETE FROM guild_summary_cache WHERE market=?", market);
       this.run("DELETE FROM guild_timing_cache WHERE market=?", market);
     }
@@ -1364,28 +1849,50 @@ export class GuildStore {
 
   // ---- Reads
   labels() { return new Map(this.rows("SELECT id,label FROM guild_members").map(r => [String(r.id), r.label])); }
+  /** The markets GET /api/guild/me lists: one per faction once it has a canonical market (with the names still folding
+   * into it: items, members and persons counted once), else each market as uploaded. aliases: the other names folded
+   * into it, only when there are any. */
   markets(nowSec) {
+    const since = nowSec - LIMITS.freshDays * 86400, state = this.foldState(), out = new Map();
+    const entry = market => {
+      if (!out.has(market)) out.set(market, {market, members: new Map(), people: new Set()});
+      return out.get(market);
+    };
+    // The items each market shows: with names still folding into it, as the summary lists them (itemRows).
     const items = new Map(this.rows("SELECT market,count(*) AS n FROM guild_items GROUP BY market").map(r => [r.market, r.n]));
-    const since = nowSec - LIMITS.freshDays * 86400, people = new Map();
-    const add = (market, person) => { if (!people.has(market)) people.set(market, new Set()); people.get(market).add(person); };
-    for (const r of this.rows("SELECT market,member_id FROM guild_member_markets WHERE last_upload_at>=?", since)) add(r.market, r.member_id);
-    for (const r of this.relayedSeen(null, since)) add(r.market, r.person);
-    return this.rows(`SELECT market,max(last_upload_at) AS last,sum(CASE WHEN last_upload_at>=? THEN 1 ELSE 0 END) AS contributors
-      FROM guild_member_markets GROUP BY market ORDER BY last DESC,market`, since)
-      .map(r => ({market: r.market, items: items.get(r.market) ?? 0, contributors: r.contributors, observers: people.get(r.market)?.size ?? 0, lastUploadAt: iso(r.last)}));
+    const shown = market => this.group(market).length > 1 ? this.itemRows(market).length : items.get(market) ?? 0;
+    for (const r of this.rows("SELECT market,member_id,last_upload_at FROM guild_member_markets")) {
+      const e = entry(this.resolve(r.market));
+      e.members.set(r.member_id, Math.max(e.members.get(r.member_id) ?? 0, r.last_upload_at));
+    }
+    for (const r of this.relayedSeen(null, since)) entry(this.resolve(r.market)).people.add(r.person);
+    // Newest upload first, then by name.
+    return [...out.values()].filter(e => e.members.size > 0).map(e => ({...e, last: Math.max(...e.members.values())}))
+      .sort((x, y) => y.last - x.last || (x.market < y.market ? -1 : 1)).map(e => {
+        const recent = [...e.members].filter(([, last]) => last >= since).map(([member]) => member);
+        for (const member of recent) e.people.add(member);
+        const aliases = [...state.records.values()].filter(r => r.to === e.market).map(r => r.from).sort();
+        return {market: e.market, items: shown(e.market), contributors: recent.length, observers: e.people.size, lastUploadAt: iso(e.last),
+          ...(aliases.length ? {aliases} : {})};
+      });
   }
-  /** Relayed observers seen since a time, in one market or all (market null), with the person each one is. */
+  /** Relayed observers seen since a time, in one market (with the names still folding into it) or all (market null), with
+   * the person each one is. */
   relayedSeen(market, since) {
+    const names = market === null ? [] : this.group(market);
     return this.rows(`SELECT om.market,om.slot,om.last_seen,o.member_id FROM guild_observer_markets om
-      LEFT JOIN guild_observers o ON o.slot=om.slot AND o.slot>=? WHERE ${market === null ? "" : "om.market=? AND "}om.last_seen>=?`,
-    RELAYED_SLOT_BASE, ...(market === null ? [] : [market]), since)
+      LEFT JOIN guild_observers o ON o.slot=om.slot AND o.slot>=? WHERE ${market === null ? "" : `om.market IN (${marks(names)}) AND `}om.last_seen>=?`,
+    RELAYED_SLOT_BASE, ...names, since)
       .map(r => ({market: r.market, seen: r.last_seen, person: r.slot < RELAYED_SLOT_BASE ? r.slot : r.member_id ?? r.slot}));
   }
-  marketKnown(market) { return this.rows("SELECT 1 AS x FROM guild_member_markets WHERE market=? LIMIT 1", market).length > 0; }
+  marketKnown(market) {
+    const names = this.group(market);
+    return this.rows(`SELECT 1 AS x FROM guild_member_markets WHERE market IN (${marks(names)}) LIMIT 1`, ...names).length > 0;
+  }
   /** The auction house cut for flips: the median of what members learned from their invoices, once at least two
    * members report a plausible one (1 % to 20 %); else 5 %. members: how many cuts were used (0 for the default). */
   cut(market) {
-    const cuts = this.rows("SELECT cut FROM guild_member_markets WHERE market=? AND cut>=? AND cut<=?", market, LIMITS.cutMin, LIMITS.cutMax).map(r => r.cut);
+    const cuts = this.memberMarkets(market).map(r => r.cut).filter(cut => cut !== null && cut >= LIMITS.cutMin && cut <= LIMITS.cutMax);
     return cuts.length >= LIMITS.cutMembers ? {cutBp: median(cuts), members: cuts.length} : {cutBp: CUT_BP, members: 0};
   }
   dayMap(rows) {
@@ -1396,11 +1903,59 @@ export class GuildStore {
     }
     return out;
   }
+  // ---- Reads of a market while names still fold into it (group): an item's rows stay under the old name until it moves
+  // (in bounded runs, over days at real sizes), so the reads take them too, for the items the market will hold. Once
+  // nothing is pending each read below is the plain read of the market's own rows.
+  /** The items a market shows (item_id, name, category, vendor, watch): its own, then those the names still folding into
+   * it hold and the fold will take in, as GuildStore.foldItem admits them (watchlist items always, extras while the
+   * market has fewer than 300 - 161, in the order foldRun moves them), each with the row of its first name. id: only that
+   * item. */
+  itemRows(market, id = null) {
+    const names = this.group(market), own = "SELECT item_id,name,category,vendor,watch FROM guild_items WHERE market=?";
+    if (names.length === 1) return id === null ? this.rows(own, market) : this.rows(own + " AND item_id=?", market, id);
+    const out = this.rows(own, market), have = new Set(out.map(r => r.item_id));
+    let extras = out.filter(r => r.watch === 0).length;
+    for (const name of names.slice(1)) {
+      for (const r of this.rows(own + " ORDER BY first_seen,item_id", name)) {
+        if (have.has(r.item_id)) continue;
+        if (!(WATCH.has(r.item_id) || r.watch === 1) && extras >= LIMITS.itemsPerMarket - WATCH.size) continue;
+        if (r.watch === 0) extras++;
+        have.add(r.item_id);
+        out.push(r);
+      }
+    }
+    return id === null ? out : out.filter(r => r.item_id === id);
+  }
+  /** The day aggregates of a market (item_id, day, v, lo, hi, qty, observers, members) from `from` (null: any) to `to`,
+   * of one item or all. With names still folding into it, also theirs for the items it shows (shown, from itemRows): per
+   * item and day the aggregate of more persons, the market's own on a tie, in item and day order. A day that two names
+   * both hold is an approximation until the item moves and its rows are aggregated together. */
+  aggRows(market, {item = null, from = null, to}, shown = null) {
+    const names = this.group(market), columns = "item_id,day,v,lo,hi,qty,observers,members";
+    const where = `${item === null ? "" : " AND item_id=?"}${from === null ? "" : " AND day>=?"} AND day<=?`;
+    const bindings = [...(item === null ? [] : [item]), ...(from === null ? [] : [from]), to];
+    if (names.length === 1) return this.rows(`SELECT ${columns} FROM guild_day_agg WHERE market=?${where}${item === null ? "" : " ORDER BY day"}`, market, ...bindings);
+    const rank = new Map(names.map((name, i) => [name, i])), out = new Map();
+    for (const r of this.rows(`SELECT market,${columns} FROM guild_day_agg WHERE market IN (${marks(names)})${where}`, ...names, ...bindings)) {
+      if (r.market !== market && !shown.has(r.item_id)) continue;
+      const key = r.item_id + ":" + r.day, prior = out.get(key);
+      if (!prior || r.observers > prior.observers || (r.observers === prior.observers && rank.get(r.market) < rank.get(prior.market))) out.set(key, r);
+    }
+    return [...out.values()].sort((x, y) => x.item_id - y.item_id || x.day - y.day).map(({market: _, ...r}) => r);
+  }
+  /** The scan points of a market (`columns`, a WHERE clause after market and its bindings); with names still folding
+   * into it, also theirs for the items it shows (shown). */
+  pointRows(market, columns, where, bindings, shown = null, order = "") {
+    const names = this.group(market);
+    if (names.length === 1) return this.rows(`SELECT ${columns} FROM guild_obs_point WHERE market=?${where}${order}`, market, ...bindings);
+    return this.rows(`SELECT market,${columns} FROM guild_obs_point WHERE market IN (${marks(names)})${where}${order}`, ...names, ...bindings)
+      .filter(r => r.market === market || shown.has(r.item_id));
+  }
   /** Lowest scan point of each item on day T across every observer (ties: the newest), with who and when: member is
-   * the member's label, or null with mate: true for a relayed guild mate (never a name or a code). */
-  lowestPoints(market, T, labels, item = null, persons = this.persons()) {
-    const rows = this.rows(`SELECT item_id,member_id,t,lo,qty,qty5 FROM guild_obs_point WHERE market=? AND t>=? AND t<?${item === null ? "" : " AND item_id=?"}
-      ORDER BY item_id,lo,t DESC,member_id`, market, dayStart(T), dayStart(T + 1), ...(item === null ? [] : [item]));
+   * the member's label, or null with mate: true for a relayed guild mate (never a name or a code). shown: see pointRows. */
+  lowestPoints(market, T, labels, item = null, persons = this.persons(), shown = null) {
+    const rows = this.pointRows(market, "item_id,member_id,t,lo,qty,qty5", ` AND t>=? AND t<?${item === null ? "" : " AND item_id=?"}`,
+      [dayStart(T), dayStart(T + 1), ...(item === null ? [] : [item])], shown, " ORDER BY item_id,lo,t DESC,member_id");
     const out = new Map();
     for (const r of rows) {
       if (out.has(r.item_id)) continue;
@@ -1409,9 +1964,25 @@ export class GuildStore {
     }
     return out;
   }
-  depositsFor(market, duration, item = null) {
-    const rows = this.rows(`SELECT item_id,duration,copper FROM guild_deposits WHERE market=? AND duration=?${item === null ? "" : " AND item_id=?"}`,
-      market, duration, ...(item === null ? [] : [item]));
+  /** The median deposit of each item for one duration and how many members it comes from. With names still folding into
+   * the market, also theirs for the items it shows (shown): per member and item the deposit written last, as
+   * GuildStore.foldItem keeps it. */
+  depositsFor(market, duration, item = null, shown = null) {
+    const names = this.group(market);
+    let rows;
+    if (names.length === 1) {
+      rows = this.rows(`SELECT item_id,duration,copper FROM guild_deposits WHERE market=? AND duration=?${item === null ? "" : " AND item_id=?"}`,
+        market, duration, ...(item === null ? [] : [item]));
+    } else {
+      const rank = new Map(names.map((name, i) => [name, i])), latest = new Map();
+      for (const r of this.rows(`SELECT market,member_id,item_id,copper,updated_at FROM guild_deposits WHERE market IN (${marks(names)}) AND duration=?${item === null ? "" : " AND item_id=?"}`,
+        ...names, duration, ...(item === null ? [] : [item]))) {
+        if (r.market !== market && !shown.has(r.item_id)) continue;
+        const key = r.member_id + ":" + r.item_id, prior = latest.get(key);
+        if (!prior || r.updated_at > prior.updated_at || (r.updated_at === prior.updated_at && rank.get(r.market) < rank.get(prior.market))) latest.set(key, r);
+      }
+      rows = [...latest.values()].sort((x, y) => x.item_id - y.item_id || x.member_id - y.member_id);
+    }
     const grouped = new Map();
     for (const r of rows) { if (!grouped.has(r.item_id)) grouped.set(r.item_id, []); grouped.get(r.item_id).push(r.copper); }
     return new Map([...grouped].map(([id, values]) => [id, {D: median(values), members: values.length}]));
@@ -1421,8 +1992,9 @@ export class GuildStore {
    * counts as fresh. contributors: members who uploaded in 14 days (M, "suben"); observers: distinct persons among
    * them and the relayed mates seen in 14 days (N, "aportan"); the ...Today counts the same since today began. */
   freshness(market, T, nowSec) {
-    const rows = this.rows(`SELECT mm.member_id,mm.last_upload_at,m.label FROM guild_member_markets mm LEFT JOIN guild_members m ON m.id=mm.member_id
-      WHERE mm.market=? ORDER BY mm.last_upload_at DESC,mm.member_id`, market);
+    const labels = this.labels();
+    const rows = this.memberMarkets(market).map(r => ({member_id: r.member_id, last_upload_at: r.last_upload_at, label: labels.get(String(r.member_id)) ?? null}))
+      .sort((x, y) => y.last_upload_at - x.last_upload_at || x.member_id - y.member_id);
     const since = nowSec - LIMITS.freshDays * 86400, today = dayStart(T), last = rows[0];
     const recent = rows.filter(r => r.last_upload_at >= since), mates = this.relayedSeen(market, since);
     const people = new Set([...recent.map(r => r.member_id), ...mates.map(r => r.person)]);
@@ -1449,20 +2021,19 @@ export class GuildStore {
       return {payload: cached.payload, cache: "hit"};
     }
     if (!this.marketKnown(market)) return null;
-    const persons = this.persons();
-    const points = this.rows("SELECT item_id,member_id,t,lo,qty,dt,sold FROM guild_obs_point WHERE market=? AND t>=?", market, nowSec - TIMING.days * 86400)
+    const persons = this.persons(), shown = this.group(market).length > 1 ? new Set(this.itemRows(market).map(r => r.item_id)) : null;
+    const points = this.pointRows(market, "item_id,member_id,t,lo,qty,dt,sold", " AND t>=?", [nowSec - TIMING.days * 86400], shown)
       .map(r => ({item_id: r.item_id, person: personOf(persons, r.member_id), t: r.t, lo: r.lo, qty: r.qty, dt: r.dt, sold: r.sold}));
-    const days = this.rows("SELECT item_id,day,v FROM guild_day_agg WHERE market=? AND day>=? AND day<=?", market,
-      T - TIMING.dayValues - TIMING.halfWindow, T);
+    const days = this.aggRows(market, {from: T - TIMING.dayValues - TIMING.halfWindow, to: T}, shown);
     const payload = JSON.stringify({market, rules: TIMING_VERSION, computedAt: iso(nowSec), ...buildTiming({points, days, T})});
     this.run("INSERT OR REPLACE INTO guild_timing_cache(market,day,version,computed_at,payload) VALUES (?,?,?,?,?)", market, T, TIMING_VERSION, nowSec, payload);
     return {payload, cache: "miss"};
   }
   buildSummary(market, T, nowSec) {
     const labels = this.labels(), {cutBp, members: cutMembers} = this.cut(market);
-    const items = this.rows("SELECT item_id,name,category,vendor,watch FROM guild_items WHERE market=?", market);
-    const days = this.dayMap(this.rows("SELECT item_id,day,v,lo,hi,qty,observers,members FROM guild_day_agg WHERE market=? AND day>=? AND day<=?", market, T - 27, T));
-    const prices = this.lowestPoints(market, T, labels), deposits = this.depositsFor(market, RESALE_DURATION);
+    const items = this.itemRows(market), shown = new Set(items.map(r => r.item_id));
+    const days = this.dayMap(this.aggRows(market, {from: T - 27, to: T}, shown));
+    const prices = this.lowestPoints(market, T, labels, null, undefined, shown), deposits = this.depositsFor(market, RESALE_DURATION, null, shown);
     const order = new Map(CATEGORIES.map((cat, i) => [cat, i]));
     items.sort((a, b) => order.get(a.category) - order.get(b.category) || a.item_id - b.item_id);
     const entries = items.map(item => {
@@ -1511,30 +2082,33 @@ export class GuildStore {
   /** Item detail: 60 days of the merged market, 14 days of every person's points, the weekday pattern and the
    * calculator defaults (flip with the lowest point today, whatever the verdict). null for an unknown item. */
   item(market, id, T, nowSec) {
-    const item = this.rows("SELECT item_id,name,category,vendor,watch FROM guild_items WHERE market=? AND item_id=?", market, id)[0];
+    const item = this.itemRows(market, id)[0];
     if (!item) return null;
-    const labels = this.labels(), persons = this.persons(), {cutBp} = this.cut(market);
-    const series = this.dayMap(this.rows("SELECT item_id,day,v,lo,hi,qty,observers,members FROM guild_day_agg WHERE market=? AND item_id=? AND day<=? ORDER BY day",
-      market, id, T)).get(id) ?? {};
-    const price = this.lowestPoints(market, T, labels, id, persons).get(id) ?? null;
+    const labels = this.labels(), persons = this.persons(), {cutBp} = this.cut(market), shown = new Set([id]);
+    const series = this.dayMap(this.aggRows(market, {item: id, to: T}, shown)).get(id) ?? {};
+    const price = this.lowestPoints(market, T, labels, id, persons, shown).get(id) ?? null;
     const b = baseline(series, T, {cloud: true}), a = assess(b, price ? price.lo : null, T), d = deltas(series, T);
     const w = weekday(series, T, {watch: item.watch === 1});
     const deposits = [1, 2, 3].map(duration => {
-      const found = this.depositsFor(market, duration, id).get(id);
+      const found = this.depositsFor(market, duration, id, shown).get(id);
       return {duration, D: found ? found.D : null, members: found ? found.members : 0};
     });
     const resale = deposits.find(x => x.duration === RESALE_DURATION);
     const f = flip(b, null, {cutBp, D: resale.D, vendor: item.vendor, budget: BUDGET, p: price ? price.lo : null, q5: price ? price.qty5 : null});
-    // Every slot with data in the market (members who uploaded, relayed mates), each read by its primary key range; the
-    // slots of one person are merged like the addon merges two points at the same time.
-    const slots = new Set([...this.rows("SELECT member_id AS slot FROM guild_member_markets WHERE market=?", market),
-      ...this.rows("SELECT slot FROM guild_observer_markets WHERE market=?", market)].map(r => r.slot));
+    // Every slot with data in the market (members who uploaded, relayed mates, also under the names still folding into
+    // it, whose points are read too), each read by its primary key range; the slots of one person, and a point under two
+    // names, are merged like the addon merges two points at the same time.
+    const names = this.group(market);
+    const slots = new Set([...this.rows(`SELECT member_id AS slot FROM guild_member_markets WHERE market IN (${marks(names)})`, ...names),
+      ...this.rows(`SELECT slot FROM guild_observer_markets WHERE market IN (${marks(names)})`, ...names)].map(r => r.slot));
     const merged = new Map();
     for (const slot of slots) {
       const person = personOf(persons, slot);
-      for (const r of this.rows("SELECT t,lo,qty,qty5 FROM guild_obs_point WHERE market=? AND member_id=? AND item_id=? AND t>=?", market, slot, id, nowSec - LIMITS.pointSeconds)) {
-        const key = person + ":" + r.t;
-        merged.set(key, {person, ...mergePoint(merged.get(key), r)});
+      for (const name of names) {
+        for (const r of this.rows("SELECT t,lo,qty,qty5 FROM guild_obs_point WHERE market=? AND member_id=? AND item_id=? AND t>=?", name, slot, id, nowSec - LIMITS.pointSeconds)) {
+          const key = person + ":" + r.t;
+          merged.set(key, {person, ...mergePoint(merged.get(key), r)});
+        }
       }
     }
     const points = [...merged.values()].sort((x, y) => x.t - y.t || x.person - y.person)
@@ -1569,9 +2143,9 @@ export class GuildStore {
     return csvText(rows);
   }
   csvDaily(market, T, span) {
-    const items = new Map(this.rows("SELECT item_id,name,category FROM guild_items WHERE market=?", market).map(r => [r.item_id, r]));
+    const items = new Map(this.itemRows(market).map(r => [r.item_id, r]));
     const order = new Map(CATEGORIES.map((cat, i) => [cat, i]));
-    const rows = this.rows("SELECT item_id,day,v,lo,hi,qty,observers FROM guild_day_agg WHERE market=? AND day>=? AND day<=?", market, T - span + 1, T)
+    const rows = this.aggRows(market, {from: T - span + 1, to: T}, new Set(items.keys()))
       .filter(r => items.has(r.item_id))
       .sort((x, y) => x.day - y.day || order.get(items.get(x.item_id).category) - order.get(items.get(y.item_id).category) || x.item_id - y.item_id);
     const out = [["Fecha", "Día", "Objeto", "ID", "Categoría", "Valor (oro)", "Mín (oro)", "Máx (oro)", "Cantidad", "Personas"]];
@@ -1614,10 +2188,26 @@ export class GuildMarket {
     return Number.isSafeInteger(value) && value >= 1000 ? value : LIMITS.writeRowsPerDay;
   }
 
+  /** Before every request: the first one of this instance settles the canonical markets (GuildStore.settle), and while
+   * a fold is pending each request moves one bounded run of it (GuildStore.foldRun) within the day's write budget. A
+   * failed run is undone and tried again by the next request; it never stops the panel, which meanwhile shows the
+   * canonical market with the rows still under the old names too (GuildStore.itemRows, aggRows...). */
+  fold(nowSec) {
+    const store = this.store;
+    try {
+      if (!store.foldState().settled) store.transaction(() => store.settle(nowSec));
+      store.foldRun(nowSec, {budget: this.writeBudget()});
+    } catch (error) {
+      store.folding = null;
+      console.error("fold", error);
+    }
+  }
+
   async fetch(request) {
     try {
       const url = new URL(request.url), path = url.pathname, method = request.method;
       const nowMs = this.now(), nowSec = Math.floor(nowMs / 1000), T = dayIndex(nowSec), store = this.store;
+      this.fold(nowSec);
       if (path === "/internal/login" && method === "POST") {
         const data = parseObject(await readBody(request, LIMITS.loginBody));
         if (typeof data.ip !== "string" || !/^[a-f0-9]{64}$/.test(data.ip)) fail("Petición interna no válida.");
@@ -1664,6 +2254,11 @@ export class GuildMarket {
             retentionDays: LIMITS.retentionDays, bodyBytes: LIMITS.body, writeRowsPerDay: this.writeBudget()}};
         if (canAdmin(actor)) {
           me.writesToday = store.writesToday(nowSec);
+          // The names folded into another market, for whoever administers: from, to, when it started and finished, the
+          // rows moved per table and, while it goes on, how many items are still under the name (a name, never a person).
+          me.folds = [...store.foldState().records.values()].sort((x, y) => x.from < y.from ? -1 : 1)
+            .map(r => ({from: r.from, to: r.to, startedAt: iso(r.started), finishedAt: iso(r.finished), rows: r.rows, dropped: r.dropped,
+              itemsLeft: r.finished === null ? store.rows("SELECT count(*) AS n FROM guild_items WHERE market=?", r.from)[0].n : 0}));
           me.viewLink = await this.viewLinkAnswer(store.viewLink());
         }
         if (actor.kind === "member") {
@@ -1678,7 +2273,8 @@ export class GuildMarket {
         if (!canAdmin(actor)) return json({error: "Solo quien administra la hermandad puede ver los miembros."}, 403);
         return json(store.listMembers());
       }
-      const market = requireMarket(params.get("market"));
+      // Any name of a faction's market (an old link, a saved choice) opens its canonical market.
+      const market = store.resolve(requireMarket(params.get("market")));
       if (path === "/api/guild/market") {
         const summary = store.summary(market, T, nowSec);
         if (!summary) return json({error: "Todavía no hay datos de ese mercado."}, 404);
@@ -1763,9 +2359,10 @@ export class GuildMarket {
   }
   /** What the 0.6.0 uploader shows in its window and writes into the addon's marker, on every accepted answer: per market
    * of the upload, the members who uploaded in 14 days (suben) and the persons who fed prices in 14 days (aportan), as
-   * the panel strip counts them, and the newest uploader the panel offers. Older uploaders ignore both. */
+   * the panel strip counts them, and the newest uploader the panel offers. Older uploaders ignore both. A market sent
+   * under another name of its faction is counted as the canonical market it is stored in. */
   syncState(markets, T, nowSec) {
-    return {estado: {mercados: markets.map(market => {
+    return {estado: {mercados: [...new Set(markets.map(market => this.store.resolve(market)))].map(market => {
       const fresh = this.store.freshness(market, T, nowSec);
       return {market, suben: fresh.contributors, aportan: fresh.observers};
     })}, subidor: {ultima: LATEST_UPLOADER}};

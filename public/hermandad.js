@@ -121,6 +121,14 @@ export function formatWhen(iso, nowMs, timeZone) {
   if (same(at, yesterday)) return `ayer ${clock}`;
   return `${Number(at.day)} ${MONTHS[Number(at.month) - 1]} ${clock}`;
 }
+/** The market to show from the markets of GET /api/guild/me: the one wanted (the saved choice, the one on screen), or
+ * the market an old name of it now belongs to (the panel keeps one market per faction and lists the names it took in as
+ * aliases, so a choice saved under «Forever-Alliance» still opens it), else the first one; null without markets. */
+export function pickMarket(markets, wanted) {
+  const list = Array.isArray(markets) ? markets : [];
+  return (list.find(m => m.market === wanted) ?? list.find(m => Array.isArray(m.aliases) && m.aliases.includes(wanted)) ?? list[0])?.market ?? null;
+}
+
 /** The freshness strip: "4 personas aportan (2 suben) · último envío hace 2 h · día 12 desde el lanzamiento". Persons
  * (freshness.observers) are the members who upload plus the guild mates whose addon shared their scans in 14 days;
  * "suben" (contributors) are the members who uploaded. Without the persons count it reads "4 miembros". */
@@ -1717,8 +1725,7 @@ function boot(doc, win) {
     if (me.isOwner) await mountCartera();
     let saved = null;
     try { saved = win.localStorage.getItem("hermandad.market"); } catch { /* private mode */ }
-    const names = me.markets.map(m => m.market);
-    state.market = names.includes(saved) ? saved : names[0] ?? null;
+    state.market = pickMarket(me.markets, saved);
     renderMarketSelect();
     await loadMarket();
     route();
@@ -1757,8 +1764,13 @@ function boot(doc, win) {
     try {
       const me = await request("/api/guild/me");
       applyMe(me);
-      const known = state.me.markets.map(m => m.market);
-      if (!state.market && known.length) { state.market = known[0]; renderMarketSelect(); await loadMarket(); return; }
+      // The first market to arrive, or the one on screen taken into another (its old name went into one market).
+      const next = pickMarket(me.markets, state.market);
+      if (next !== state.market) {
+        state.market = next;
+        try { if (next) win.localStorage.setItem("hermandad.market", next); } catch { /* private mode */ }
+        renderMarketSelect(); await loadMarket(); return;
+      }
       renderMarketSelect();
       const current = me.markets.find(m => m.market === state.market);
       if (current && current.lastUploadAt !== state.lastUpload) await loadMarket();
