@@ -72,14 +72,21 @@ const ITEM_FIELDS = ["id", "name", "type", "armorType", "weaponType", "handType"
 const ENCHANT_FIELDS = ["effectId", "name", "type", "stats", "enchantEffects", "enchantType", "extraTypes", "pseudoStats",
   "weaponDamage", "procKind", "spellId", "itemId", "icon", "quality"];
 const pick = (object, fields) => Object.fromEntries(fields.filter(field => object[field] !== undefined).map(field => [field, object[field]]));
-// Where an item comes from, only by kind (drop, quest, soldBy, crafted, pvp, rep), which the gear picker shows; the only
-// faction that may have it (faction, the engine's Faction enum), its own restriction or else that of the only vendors
-// that sell it (a High Warlord's weapon is Horde's: the database marks the vendor, not the item); and whether its stats
-// come from a random suffix («of the Bear»: randomSuffix), which the picker cannot choose.
+// Where an item comes from, only by kind (drop, raid, quest, soldBy, crafted, pvp, rep), which the gear picker shows and
+// the search over the whole game filters by: a drop of difficulty 2 is a raid's (Molten Core, Blackwing Lair, Ahn'Qiraj,
+// Naxxramas, Zul'Gurub), and so is the reward of a quest of a raid's zone (Ahn'Qiraj's tier sets come from its tokens);
+// the only faction that may have it (faction, the engine's Faction enum), its own restriction or else that of the only
+// vendors that sell it (a High Warlord's weapon is Horde's: the database marks the vendor, not the item); and whether its
+// stats come from a random suffix («of the Bear»: randomSuffix), which the picker cannot choose.
+const RAID_DIFFICULTY = 2;
+const allItems = [...leftover.items, ...db.items];
+const raidZones = new Set(allItems.flatMap(item => (item.sources ?? []).map(source => source.drop)
+  .filter(drop => drop?.difficulty === RAID_DIFFICULTY).map(drop => drop.zoneId)));
+const kindOf = (kind, detail) => (kind === "drop" && detail?.difficulty === RAID_DIFFICULTY) || (kind === "quest" && raidZones.has(detail?.zoneId)) ? "raid" : kind;
 const items = new Map();
-for (const item of [...leftover.items, ...db.items]) {
+for (const item of allItems) {
   const sources = item.sources ?? [];
-  const kinds = [...new Set(sources.flatMap(source => Object.keys(source)))];
+  const kinds = [...new Set(sources.flatMap(source => Object.entries(source).map(([kind, detail]) => kindOf(kind, detail))))];
   const factions = new Set(sources.flatMap(source => Object.values(source).map(detail => detail?.faction)).filter(Boolean));
   const anyone = sources.some(source => Object.entries(source).some(([kind, detail]) => kind !== "pvp" && !detail?.faction));
   const faction = item.factionRestriction || (factions.size === 1 && !anyone ? [...factions][0] : 0);

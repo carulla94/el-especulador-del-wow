@@ -117,9 +117,29 @@
 
       <section id="step3" class="card sim-step" aria-labelledby="step3-title" hidden>
         <h2 id="step3-title"><span class="step-number" aria-hidden="true">3</span>¿Qué me pongo?</h2>
-        <p class="lead">En la ventana de <code>/wse</code> pulsa <strong>«Batch: Export Bag Items»</strong>, copia el texto y pégalo aquí. El simulador prueba cada objeto de tus bolsas en su hueco y te dice cuáles te <span id="gear-lead-goal">suben el daño</span>.</p>
-        <label class="sr-only" for="bags-text">Objetos de las bolsas</label>
-        <textarea id="bags-text" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;items&quot;: …}"></textarea>
+        <fieldset class="gear-where">
+          <legend class="sr-only">Dónde buscar</legend>
+          <label class="check"><input type="radio" name="gear-where" value="bolsas" checked> Lo que llevo en las bolsas</label>
+          <label class="check"><input type="radio" name="gear-where" value="juego"> Cualquier pieza del juego</label>
+        </fieldset>
+        <div id="gear-bags" class="sim-step">
+          <p class="lead">En la ventana de <code>/wse</code> pulsa <strong>«Batch: Export Bag Items»</strong>, copia el texto y pégalo aquí. El simulador prueba cada objeto de tus bolsas en su hueco y te dice cuáles te <span id="gear-lead-goal">suben el daño</span>.</p>
+          <label class="sr-only" for="bags-text">Objetos de las bolsas</label>
+          <textarea id="bags-text" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;items&quot;: …}"></textarea>
+        </div>
+        <div id="gear-game" class="sim-step" hidden>
+          <p class="lead">El simulador prueba en cada hueco las piezas del juego que más pueden servirte, primero una a una y luego juntas, y te dice la combinación que más te <span id="game-lead-goal">sube el daño</span> y las mejores opciones de cada hueco. Cada número sale de simular tu personaje con la pieza puesta: si pierdes índice de golpe y bajas del tope, se nota. Tarda unos minutos.</p>
+          <fieldset class="sources">
+            <legend>De dónde puedes sacar las piezas</legend>
+            <div class="options">
+              <label class="check"><input type="checkbox" name="source" value="mundo" checked> Mazmorras y mundo</label>
+              <label class="check"><input type="checkbox" name="source" value="banda" checked> Bandas</label>
+              <label class="check"><input type="checkbox" name="source" value="misiones" checked> Misiones, reputación y vendedores</label>
+              <label class="check"><input type="checkbox" name="source" value="fabricado" checked> Fabricadas</label>
+              <label class="check"><input type="checkbox" name="source" value="jcj"> JcJ</label>
+            </div>
+          </fieldset>
+        </div>
         <div class="row">
           <label class="inline-select">Para
             <select id="gear-situation"></select>

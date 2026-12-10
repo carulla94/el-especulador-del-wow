@@ -23,10 +23,14 @@ const GEAR_ITERATIONS = 1500, GEAR_CONFIRM_ITERATIONS = 5000, GEAR_CONFIRM_TOP =
 // noisier than damage or threat), and how far it goes.
 const TALENT_SCREEN = {dps: 500, tps: 500, tmi: 1000}, TALENT_CONFIRM = {dps: 2000, tps: 2000, tmi: 4000};
 const TALENT_ROUNDS = 4, TALENT_CONFIRM_TOP = 4;
-// A tank's search keeps the other half of tanking (S.searchTalents' guard): looking for aguante it may lose at most 3 %
-// of its threat, looking for threat its TMI may rise at most 5 %. Without it, aguante dropped Shield Slam: less threat,
-// so less rage spent, so more Shield Block.
-const TALENT_GUARD = {tmi: {metric: "tps", sign: 1, slack: 0.03}, tps: {metric: "tmi", sign: -1, slack: 0.05}};
+// «¿Qué me pongo?» in the whole game (S.searchGear): items tried per slot (S.gameCandidates adds three for trinkets),
+// fights per try and when it confirms, by goal, and how many rounds.
+const GAME_PER_SLOT = 5, GAME_ROUNDS = 3;
+const GAME_SCREEN = {dps: 500, tps: 500, tmi: 1000}, GAME_CONFIRM = {dps: 3000, tps: 3000, tmi: 4000};
+// A tank's searches keep the other half of tanking (their guard): looking for aguante it may lose at most 3 % of its
+// threat, looking for threat its TMI may rise at most 5 %. Without it, aguante dropped Shield Slam: less threat, so less
+// rage spent, so more Shield Block.
+const TANK_GUARD = {tmi: {metric: "tps", sign: 1, slack: 0.03}, tps: {metric: "tmi", sign: -1, slack: 0.05}};
 // The names of WoWSims' builds (public/sim/talentos.json) in Spanish; any other keeps its own.
 const BUILD_NAMES = {"Fury": "Furia", "Fury Dragonkin/Giant": "Furia contra dragonantes y gigantes", "Arms": "Armas", "Fury 2H": "Furia a dos manos",
   "Offensive": "Ofensiva", "Balanced": "Equilibrada", "Bear": "Oso", "Cat": "Gato", "Hybrid": "Híbrida", "Arcane": "Arcano",
@@ -37,7 +41,7 @@ const BUILD_NAMES = {"Fury": "Furia", "Fury Dragonkin/Giant": "Furia contra drag
 const PICKER_SHOWN = 40;
 const ITEM_URL = "https://www.wowhead.com/forever/es/item=";
 const SPELL_URL = "https://www.wowhead.com/forever/es/spell=";
-const SOURCE_NAMES = {drop: "botín", quest: "misión", soldBy: "vendedor", crafted: "fabricado", pvp: "JcJ", rep: "reputación"};
+const SOURCE_NAMES = {drop: "botín", raid: "banda", quest: "misión", soldBy: "vendedor", crafted: "fabricado", pvp: "JcJ", rep: "reputación"};
 const ROLE_PLURAL = {sanador: "sanadores", tanque: "tanques"};
 const decimal0 = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 0});
 const decimal1 = new Intl.NumberFormat("es-ES", {minimumFractionDigits: 1, maximumFractionDigits: 1});
@@ -208,14 +212,14 @@ const sameTalents = (a, b) => {
   return trees ? S.talentString(S.talentPoints(trees, a)) === S.talentString(S.talentPoints(trees, b)) : a === b;
 };
 
-/** Tries other pieces or talents. What is the same as the character as read stops being a change. */
-function setChanges({gear, talents}) {
+/** Tries other pieces or talents. What is the same as the character as read stops being a change. What steps 2 and 3
+ * showed was for the character before the change, so it goes, unless the change comes from step 3's own results. */
+function setChanges({gear, talents}, {keepGear = false} = {}) {
   if (gear !== undefined) state.changes.gear = gear.every((spec, slot) => sameSpec(spec, state.character.gear[slot])) ? null : gear;
   if (talents !== undefined) state.changes.talents = sameTalents(talents, state.character.talents) ? null : talents;
   remember("changes", state.changes);
-  // What steps 2 and 3 showed was for the character before the change.
   $("#results").hidden = true;
-  $("#gear-results").hidden = true;
+  if (!keepGear) $("#gear-results").hidden = true;
   renderCharacter();
 }
 
@@ -253,6 +257,7 @@ function renderCharacter() {
   $("#step2-text").textContent = tank ? "¿Cuánta amenaza haces y cuánto aguantas?" : "¿Cuánto daño haces?";
   $("#run").textContent = tank ? "Calcular mi amenaza y mi aguante" : "Calcular mi daño";
   $("#gear-lead-goal").textContent = tank ? "mejoran el aguante o la amenaza, lo que elijas" : "suben el daño";
+  $("#game-lead-goal").textContent = tank ? "mejora el aguante o la amenaza, lo que elijas, sin perder mucho de lo otro" : "sube el daño";
   $("#gear-goal-label").hidden = !tank;
   $("#talents-lead-goal").textContent = tank ? "mejore el aguante o la amenaza, lo que elijas, sin perder mucho de lo otro" : "suba el daño";
   $("#talents-goal-label").hidden = !tank;
@@ -543,7 +548,17 @@ function renderResults(rows, iterations) {
     "El margen es el error de la media (95 %): dos números que se tocan con su margen son, en la práctica, iguales.";
 }
 
+// Step 3 looks in the bags or in the whole game.
+const gearWhere = () => document.querySelector("input[name=gear-where]:checked")?.value ?? "bolsas";
+function renderGearWhere() {
+  const game = gearWhere() === "juego";
+  $("#gear-bags").hidden = game;
+  $("#gear-game").hidden = !game;
+  $("#gear-run").textContent = game ? "Buscar la mejor combinación" : "Probar lo de mis bolsas";
+}
+
 async function runGear() {
+  if (gearWhere() === "juego") return runGameGear();
   const feedback = $("#gear-feedback");
   feedback.textContent = "";
   const character = current(), spec = state.spec;
@@ -624,14 +639,15 @@ async function runGear() {
 
 /** A tried swap; within noise (± the baseline's margin) it reads as a tie. It shows how the goal's number moves: TMI goes
  * down when the swap is better. */
-function swapNode(swap, goal, baseValue, noise) {
+function swapNode(swap, goal, baseValue, noise, {withSource = false} = {}) {
   const gain = swap.gain;
   const change = S.GOALS[goal].better * gain;
   const words = GOAL_WORDS[goal];
   const tone = Math.abs(gain) <= noise ? "flat" : gain > 0 ? "up" : "down";
   const amount = `${(words.digits ? signed1 : signed0).format(change)} ${words.unit}${baseValue ? ` (${percent1.format(change / baseValue)})` : ""}`;
+  const source = withSource && sourceText(swap.spec);
   const what = el("div", {class: "swap-what"},
-    itemNode(swap.spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[swap.slot]}`}), el("br"),
+    itemNode(swap.spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[swap.slot]}`}), source ? el("span", {class: "muted", text: ` · ${source}`}) : null, el("br"),
     el("span", {class: "muted"}, swap.replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
       swap.replaces ? itemNode(swap.replaces, "swap-item") : null,
       swap.lostEnchant ? el("span", {text: " (pierdes su encantamiento)"}) : null,
@@ -664,6 +680,118 @@ function renderGear({situation, goal, baseline, ranked, best, together}) {
   box.replaceChildren(...parts);
 }
 
+/** «¿Qué me pongo?» in the whole game (S.searchGear): the pieces that may suit each slot, one by one and then together. */
+async function runGameGear() {
+  const feedback = $("#gear-feedback");
+  feedback.textContent = "";
+  const character = current(), spec = state.spec;
+  const groups = new Set([...document.querySelectorAll("#gear-game input[name=source]:checked")].map(input => input.value));
+  if (!groups.size) { feedback.textContent = "Marca al menos un sitio de donde sacar las piezas."; return; }
+  remember("sources", [...groups]);
+  const situation = S.SITUATIONS.find(s => s.id === $("#gear-situation").value) ?? S.SITUATIONS[0];
+  const goal = spec.role === "tanque" ? $("#gear-goal").value : "dps";
+  const guard = TANK_GUARD[goal];
+  setBusy(true);
+  const started = performance.now();
+  try {
+    // The bar: what is worn, then each round, each its share, filled as its simulations finish. The search may stop
+    // before its last round: then the bar jumps to the end.
+    let text = "Preparando…", stage = 0, stageDone = 0, stageTotal = 1;
+    const step = () => progress("gear", stage + Math.min(1, stageDone / stageTotal), GAME_ROUNDS + 1, text);
+    step();
+    await state.engine.start(status => { text = status; step(); });
+    const base = await getBase(spec.base);
+    const evaluate = async (gear, iterations, seed) => {
+      // Each gear with the rotation it picks: a fury warrior given a two-hander, the two-hander's.
+      const result = await simulate(requestFor(base, situation, {who: target({...character, gear}), iterations, seed}));
+      stageDone++;
+      step();
+      if (result.error) throw new Error(result.error);
+      const value = S.goalValue(result, goal) ?? {value: 0, margin: 0};
+      return guard ? {...value, guard: guard.sign * (S.goalValue(result, guard.metric)?.value ?? 0)} : value;
+    };
+    const search = await S.searchGear({character, data: state.data, evaluate, better: S.GOALS[goal].better, screen: GAME_SCREEN[goal],
+      confirm: GAME_CONFIRM[goal], screenSeed: SEED, confirmSeed: CONFIRM_SEED, rounds: GAME_ROUNDS, guardSlack: guard?.slack ?? null,
+      candidates: S.gameCandidates(character, spec, state.data, {perSlot: GAME_PER_SLOT,
+        allowed: item => S.sourceGroups(item).some(group => groups.has(group))}),
+      onPhase: ({phase, round, count}) => {
+        if (phase === "worn") {
+          [stage, stageDone, stageTotal] = [0, 0, count];
+          text = "Simulando lo que llevas…";
+        } else if (phase === "screen") {
+          [stage, stageDone, stageTotal] = [round, 0, count + 2];
+          text = `Ronda ${round} (de ${GAME_ROUNDS} como mucho): probando ${count - 1} piezas, una a una…`;
+        } else {
+          stageTotal = stageDone + count;
+          text = `Ronda ${round}: confirmando ${count === 1 ? "la mejor" : "la mejor combinación"} con más combates…`;
+        }
+        step();
+      }});
+    renderGameGear({situation, goal, character, search});
+    progress("gear", 1, 1, `Hecho en ${decimal0.format((performance.now() - started) / 1000)} s.`);
+  } catch (error) {
+    feedback.textContent = `El simulador ha fallado: ${error.message}`;
+  } finally {
+    setBusy(false);
+  }
+}
+
+const sourceText = spec => (state.data.items.get(spec?.id)?.sources ?? []).map(kind => SOURCE_NAMES[kind]).filter(Boolean).join(", ");
+
+function renderGameGear({situation, goal, character, search}) {
+  const box = $("#gear-results");
+  box.hidden = false;
+  const words = GOAL_WORDS[goal], better = S.GOALS[goal].better;
+  const format = words.digits ? decimal1 : decimal0;
+  const noise = words.digits ? Math.max(0.1, Math.round(search.worn.margin * 10) / 10) : Math.max(1, Math.round(search.worn.margin));
+  const changed = search.gear.map((spec, slot) => ({slot, spec, replaces: character.gear[slot]})).filter(({slot, spec}) => !sameSpec(spec, character.gear[slot]));
+  const gained = better * (search.value - search.worn.value);
+  const guard = TANK_GUARD[goal];
+  const parts = [];
+  if (changed.length && gained > noise) {
+    const change = search.worn.value ? ` (${percent1.format((search.value - search.worn.value) / search.worn.value)})` : "";
+    const apply = el("button", {class: "button secondary small needs-idle", type: "button", text: "Probar esta combinación en los pasos 2 y 4"});
+    apply.addEventListener("click", () => {
+      setChanges({gear: search.gear}, {keepGear: true});
+      apply.disabled = true;
+      apply.classList.remove("needs-idle");
+      apply.textContent = "Puesta: pulsa calcular en el paso 2";
+      $("#step2").scrollIntoView({behavior: "smooth", block: "start"});
+    });
+    const guardFormat = guard && (GUARD_WORDS[goal].digits ? decimal1 : decimal0);
+    parts.push(el("div", {class: "gear-summary"},
+      el("p", {text: `Para «${situation.name}» ${words.summary(format.format(search.worn.value), format.format(search.value))}${change} con esto:`}),
+      el("ul", {class: "swap-list"}, ...changed.map(({slot, spec, replaces}) => el("li", {class: "swap"}, el("div", {class: "swap-what"},
+        itemNode(spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[slot]}`}),
+        sourceText(spec) ? el("span", {class: "muted", text: ` · ${sourceText(spec)}`}) : null, el("br"),
+        el("span", {class: "muted"}, replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
+          replaces ? itemNode(replaces, "swap-item") : null))))),
+      guard ? el("p", {class: "small-print", text: GUARD_WORDS[goal].line(guardFormat.format(guard.sign * search.worn.guard), guardFormat.format(guard.sign * search.guard))}) : null,
+      el("div", {class: "row"}, apply)));
+  } else {
+    parts.push(el("p", {class: "gear-summary none", text: `Para «${situation.name}» ninguna pieza de las que ha probado ${words.none}` +
+      `${guard ? (goal === "tmi" ? " sin perder amenaza" : " sin subir tu peligro") : ""}: lo que llevas es lo mejor que ha encontrado.`}));
+  }
+  // The options of each slot: what each piece does on its own against what is worn, the best three that gain beyond the
+  // noise of a quick test (twice the confirmed one's, as «¿Qué me pongo?» reads them).
+  const bySlot = new Map();
+  for (const swap of search.options) {
+    if (!(swap.gain > 2 * noise)) continue;
+    if (!bySlot.has(swap.slot)) bySlot.set(swap.slot, []);
+    if (bySlot.get(swap.slot).length < 3) bySlot.get(swap.slot).push(swap);
+  }
+  const slots = [...bySlot.keys()].sort((a, b) => a - b);
+  if (slots.length) {
+    parts.push(el("details", {class: "more"}, el("summary", {text: `Las mejores opciones de cada hueco (${slots.length === 1 ? "un hueco" : `${slots.length} huecos`})`}),
+      el("p", {class: "small-print muted", text: "Cada pieza sola, en lugar de lo que llevas, en una prueba rápida: juntas pueden sumar menos, por ejemplo si las dos dan índice de golpe y te pasas del tope."}),
+      el("ul", {class: "swap-list"}, ...slots.flatMap(slot => bySlot.get(slot).map(swap => swapNode(swap, goal, search.worn.value, noise * 2, {withSource: true}))))));
+  }
+  parts.push(el("p", {class: "small-print muted", text: `Cada número sale de simular tu personaje con la pieza puesta, con el encantamiento de la tuya si le vale: ` +
+    "si al cambiar pierdes índice de golpe o un bonus de conjunto, se nota. Se prueban en cada hueco las piezas que más pueden servirte, " +
+    `a ojo por sus estadísticas: si buscas una en concreto, pruébala con «Cambiar». Diferencias de menos de ±${format.format(noise)} ${words.unit} pueden ser azar.`}));
+  box.replaceChildren(...parts);
+}
+
 async function runTalents() {
   const feedback = $("#talents-feedback");
   feedback.textContent = "";
@@ -691,7 +819,7 @@ async function runTalents() {
     // Each build sims with the rotation its talents pick (a fury warrior's arms build, with the arms rotation).
     const who = talents => target(talents === own ? character : S.withTalents(character, talents, state.data));
     const rotation = who(own).spec.variant;
-    const guard = TALENT_GUARD[goal];
+    const guard = TANK_GUARD[goal];
     const evaluate = async (talents, iterations, seed) => {
       const result = await simulate(requestFor(base, situation, {who: who(talents), iterations, seed}));
       stageDone++;
@@ -743,7 +871,7 @@ function talentSheet(trees, before, after) {
   }));
 }
 
-// What a tank's search kept (TALENT_GUARD), as the results word it.
+// What a tank's search kept (TANK_GUARD), as the results word it.
 const GUARD_WORDS = {
   tmi: {line: (from, to) => `Tu amenaza por segundo pasa de ${from} a ${to}: la búsqueda no deja que baje más de un 3 %.`, digits: 0},
   tps: {line: (from, to) => `Tu peligro (TMI) pasa de ${from} a ${to}: la búsqueda no deja que suba más de un 5 %.`, digits: 1},
@@ -759,7 +887,7 @@ function renderTalents({situation, goal, trees, own, search}) {
   const noise = Math.max(words.digits ? 0.1 : 1, mine.margin);
   const before = S.talentPoints(trees, own);
   const gained = better * (search.value - mine.value);
-  const guard = TALENT_GUARD[goal];
+  const guard = TANK_GUARD[goal];
   const parts = [];
   if (search.talents !== own && gained > noise) {
     const change = mine.value ? ` (${percent1.format((search.value - mine.value) / mine.value)})` : "";
@@ -813,6 +941,14 @@ async function init() {
   renderSituations();
   $("#export-text").value = recall("export") ?? "";
   $("#bags-text").value = recall("bags") ?? "";
+  const where = recall("gearWhere") === "juego" ? "juego" : "bolsas";
+  document.querySelector(`input[name=gear-where][value=${where}]`).checked = true;
+  const sources = recall("sources");
+  if (Array.isArray(sources)) for (const input of document.querySelectorAll("#gear-game input[name=source]")) input.checked = sources.includes(input.value);
+  for (const input of document.querySelectorAll("input[name=gear-where]")) {
+    input.addEventListener("change", () => { remember("gearWhere", gearWhere()); renderGearWhere(); });
+  }
+  renderGearWhere();
   $("#read").addEventListener("click", () => readCharacter($("#export-text").value));
   $("#example").addEventListener("click", useExample);
   $("#run").addEventListener("click", runDps);

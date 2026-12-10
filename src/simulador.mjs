@@ -485,6 +485,69 @@ export function bestGear(character, ranked) {
   return {gear, chosen};
 }
 
+/** For «¿Qué me pongo?» over the whole game: the items to try in a slot of some gear, the first `perSlot` that
+ * slotCandidates offers there (best first by rough worth) and `allowed` lets through, other than what is worn there. A
+ * trinket slot tries three more: a trinket is mostly an effect, which the rough worth only guesses. */
+export function gameCandidates(character, spec, data, {perSlot = 5, allowed = () => true} = {}) {
+  return (gear, slot) => slotCandidates(character, slot, spec, data, gear)
+    .filter(item => item.id !== gear[slot]?.id && allowed(item)).slice(0, perSlot + (slot === 12 || slot === 13 ? 3 : 0));
+}
+
+/** «¿Qué me pongo?» over the whole game, for a goal whose value is better higher (better 1) or lower (-1).
+ * evaluate(gear, iterations, seed) sims the character in some gear and resolves to {value, margin} of its goal and, when
+ * the search keeps a guard (a tank's threat or TMI), the guard's value, higher better: a result may lose at most
+ * guardSlack (a fraction) of the worn gear's. candidates(gear, slot) are the items to try in a slot (gameCandidates).
+ *
+ * The worn gear is simmed first, with `confirm` fights from confirmSeed. Then rounds: every candidate in its slot, one at
+ * a time, all on the same `screen` fights from screenSeed; then the best of each slot that gains, together (bestGear: one
+ * item per slot, two different rings and trinkets), and the best one alone, both with `confirm` fights; the better of
+ * the two stays if it gains more than the margin and keeps the guard. Each round tries every slot again on the gear the
+ * last one left, so an item counts for what it adds next to the others: past the hit cap, more hit adds nothing. The
+ * search stops when nothing gains, or after `rounds` rounds. options are the first round's tries, best first: what each
+ * item does on its own against the worn gear. */
+export async function searchGear({character, data, candidates, evaluate, better = 1, screen, confirm, screenSeed, confirmSeed, rounds = 3,
+  guardSlack = null, onPhase = () => {}}) {
+  onPhase({phase: "worn", round: 0, count: 1});
+  const worn = await evaluate(character.gear, confirm, confirmSeed);
+  const floor = guardSlack === null ? -Infinity : worn.guard - Math.abs(worn.guard) * guardSlack;
+  const guarded = result => guardSlack === null || result.guard >= floor;
+  let gear = character.gear, result = worn, options = [];
+  const steps = [];
+  for (let round = 1; round <= rounds; round++) {
+    const swaps = [];
+    for (let slot = 0; slot < SLOTS; slot++) {
+      for (const item of candidates(gear, slot)) {
+        const next = gearWith(gear, slot, item, data);
+        swaps.push({slot, spec: next[slot], replaces: gear[slot], gear: next});
+      }
+    }
+    if (!swaps.length) break;
+    onPhase({phase: "screen", round, count: swaps.length + 1});
+    const [here, ...tried] = await Promise.all([gear, ...swaps.map(swap => swap.gear)].map(next => evaluate(next, screen, screenSeed)));
+    // What the guard would be after a swap: the confirmed one now, moved as much as the swap moved it on the screen.
+    const ranked = swaps.map((swap, index) => ({...swap, gain: better * (tried[index].value - here.value),
+      guard: (result.guard ?? 0) + (tried[index].guard ?? 0) - (here.guard ?? 0)})).sort((a, b) => b.gain - a.gain);
+    if (round === 1) options = ranked;
+    const gaining = ranked.filter(swap => swap.gain > 0 && guarded(swap));
+    if (!gaining.length) break;
+    const together = bestGear({...character, gear}, gaining);
+    const attempts = [{gear: together.gear, swaps: together.chosen}];
+    if (together.chosen.length > 1) attempts.push({gear: gaining[0].gear, swaps: [gaining[0]]});
+    onPhase({phase: "confirm", round, count: attempts.length});
+    const confirmed = await Promise.all(attempts.map(attempt => evaluate(attempt.gear, confirm, confirmSeed)));
+    let best = null;
+    attempts.forEach((attempt, index) => {
+      const gained = better * (confirmed[index].value - result.value);
+      if (gained > result.margin && guarded(confirmed[index]) && (!best || gained > best.gained)) best = {...attempt, gained, result: confirmed[index]};
+    });
+    if (!best) break;
+    steps.push({round, swaps: best.swaps, gained: best.gained});
+    gear = best.gear;
+    result = best.result;
+  }
+  return {worn, gear, value: result.value, margin: result.margin, guard: result.guard, steps, options};
+}
+
 // The engine's Stat enum (proto/common.proto) by the short names the gear picker shows, in the order it shows them.
 const STAT_NAMES = [[0, "Fue"], [1, "Agi"], [2, "Agu"], [3, "Int"], [13, "Esp"], [14, "PA"], [15, "PA a distancia"], [16, "PA feral"],
   [17, "Golpe"], [18, "Crít."], [19, "Celeridad"], [20, "Pen. armadura"], [21, "Pericia"], [5, "Daño hechizos"], [4, "Sanación"],
@@ -550,7 +613,9 @@ export function slotCandidates(character, slot, spec, data, gear = character.gea
     if (item.faction && faction && item.faction !== faction) continue;
     if (!canEquip(item, character.classId, spec.specId, slot, data.rules)) continue;
     if ((item.unique || item.limitCategory) && others.includes(item.id)) continue;
-    const worth = itemWorth(item, spec.base) + (item.itemEffects?.length ? 1 : 0);
+    // A trinket is mostly its effect, which the rough worth cannot see: its item level stands in for it.
+    const effect = item.itemEffects?.length ? (item.type === ITEM_TYPE.trinket ? itemLevel(item) / 2 : 1) : 0;
+    const worth = itemWorth(item, spec.base) + effect;
     if (worth > 0) candidates.push({item, worth});
   }
   return candidates.sort((a, b) => b.worth - a.worth || itemLevel(b.item) - itemLevel(a.item)).map(entry => entry.item);
@@ -570,6 +635,17 @@ export function searchItems(candidates, query, names = {}) {
     const name = `${fold(names[item.id])} ${fold(item.name)}`;
     return words.every(word => name.includes(word));
   });
+}
+
+/** Where an item may be got, by the groups the search over the whole game lets a player leave out. WoWSims gives most
+ * items their sources (datos.json keeps their kinds, a raid's drops as raid); one without any counts as a raid's from
+ * item level 66, the level of Molten Core, and as the world's below. A PvP reward is only PvP, though PvP vendors sell it. */
+export const SOURCE_GROUPS = Object.freeze({mundo: ["drop"], banda: ["raid"], misiones: ["quest", "rep", "soldBy"], fabricado: ["crafted"], jcj: ["pvp"]});
+const RAID_LEVEL = 66;
+export function sourceGroups(item) {
+  let kinds = item.sources ?? [itemLevel(item) >= RAID_LEVEL ? "raid" : "drop"];
+  if (kinds.includes("pvp")) kinds = kinds.filter(kind => kind !== "soldBy");
+  return Object.keys(SOURCE_GROUPS).filter(group => SOURCE_GROUPS[group].some(kind => kinds.includes(kind)));
 }
 
 /** The gear with an item in a slot (or the slot empty), as «Cambiar» leaves it: the item keeps the enchant of the one it
