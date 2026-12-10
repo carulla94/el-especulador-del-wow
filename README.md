@@ -98,6 +98,8 @@ Para verlo en local con datos de ejemplo: `node scripts/prepare-downloads.mjs` y
 
 Es independiente de la cartera: usa su propio Durable Object (`GuildMarket`), su propia base SQLite, sus propias claves, su propia cookie y su propio CSRF. Las rutas son `/api/guild/*`; sin el binding `GUILD` responden 503 «Hermandad no configurada».
 
+**Un mercado por facción.** El juego ya no le dice al addon el reino, así que la misma subasta llega al panel con varios nombres (`CAMWOWEU4Realm4PvP`, `CAMWOWEU4Realm6PvP`, `Forever`…): el panel muestra un solo mercado por facción, con el nombre más pequeño de la forma `CAMWOW…Realm…` que tenga datos (el mismo en el que se ponen de acuerdo los addons 0.6.1; se elige una vez y no cambia), guarda ahí lo que llegue con cualquier otro nombre de esa facción (la respuesta al subidor sigue con el nombre con el que envió, y `storedIn` dice dónde se guardó) y junta solo lo que ya estaba con los otros nombres, por tandas que dejan a los envíos al menos la mitad de la cuota diaria de escritura (salvo un objeto que por sí solo no quepa en una tanda). Con un historial grande eso tarda semanas, pero mientras tanto el mercado ya enseña también lo que sigue con los nombres antiguos. Alianza y Horda nunca se mezclan, y los enlaces con un nombre antiguo siguen abriendo el mercado.
+
 **Cómo lo configura el propietario**
 
 1. Despliega la rama revisada: `wrangler.jsonc` ya declara el binding `GUILD` y la migración `v2`. No hace falta ningún secreto nuevo.

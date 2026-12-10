@@ -2361,6 +2361,34 @@ class SyncAnswerTests(unittest.TestCase):
         self.assertEqual(h.marker_from("roto"), {"suben": None, "aportan": None, "nueva": None, "quedan": None, "dia": None})
 
 
+class FoldedMarketAnswerTests(unittest.TestCase):
+    """One market per faction on the panel: an upload sent under another name of the market («Forever-Alliance», an
+    older realm name) is stored under the canonical one. fixtures/fold/sync-fold.json holds the panel's real answers
+    (test/guild-fold.test.mjs checks them against src/guild.mjs, and the copy there is the same bytes); this uploader
+    must still learn from them what the panel skipped, so it sends it again."""
+
+    def cases(self):
+        return json.loads((HERE / "fixtures" / "fold" / "sync-fold.json").read_text(encoding="utf-8"))["cases"]
+
+    def test_a_mate_left_for_tomorrow_under_an_old_name_is_sent_again(self):
+        case = self.cases()["cuota"]
+        progress = h.accepted_progress(None, case["posted"], {"markets": case["markets"]})
+        self.assertEqual(list(progress), ["Forever-Alliance"])
+        self.assertEqual(sorted(progress["Forever-Alliance"]["obs"]), ["b0000001"], "b0000002 (CUOTA) is not recorded as sent")
+        self.assertEqual(h.skipped_reasons({"markets": case["markets"]}), {"CUOTA"})
+
+    def test_an_item_over_the_cap_under_an_old_name_is_sent_again(self):
+        case = self.cases()["cap"]
+        progress = h.accepted_progress(None, case["posted"], {"markets": case["markets"]})
+        self.assertEqual(progress["Forever-Alliance"]["items"], [])
+
+    def test_two_names_stored_together_each_keep_their_own_skips(self):
+        case = self.cases()["two names"]
+        progress = h.accepted_progress(None, case["posted"], {"markets": case["markets"]})
+        self.assertEqual(sorted(progress["Forever-Alliance"]["obs"]), ["b0000001"])
+        self.assertEqual(sorted(progress["CAMWOWEU4Realm4PvP-Alliance"]["obs"]), ["b0000004"])
+
+
 class StatusTests(unittest.TestCase):
     def source(self, name=h.SOURCE_NAME):
         return h.Source("CUENTA1", Path("WoW") / name)
