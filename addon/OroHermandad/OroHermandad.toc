@@ -2,7 +2,7 @@
 ## Title: Oro de Hermandad
 ## Notes: Escanea la subasta con hora, te dice cuándo se vende mejor y te sugiere qué hacer para ganar oro con tus profesiones y tu hermandad. Auctionator es opcional.
 ## Author: Oro de Hermandad
-## Version: 0.6.0
+## Version: 0.6.1
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## Category: Profesiones
 ## X-Website: https://github.com/carulla94/el-especulador-del-wow

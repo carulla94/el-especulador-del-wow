@@ -5,7 +5,7 @@ local Guild, UI, Tooltip, Extras, History, Spec = ns.Guild, ns.UI, ns.Tooltip, n
 local Core = {}
 ns.Core = Core
 
-Core.VERSION = "0.6.0"
+Core.VERSION = "0.6.1"
 
 local DEFAULTS = {mode = "lazy", autoOpen = true, sound = true, tooltip = true}
 -- Un escaneo de resumen cuenta como completo si trae al menos esta parte de los resultados del último que contó
@@ -76,8 +76,8 @@ local function factionHouse()
   return ok and house == "faction"
 end
 
--- Mercado: uno por reino y facción («Reino-Facción»). El reino lo decide Data.Realm (WoW Forever ya no lo da: el
--- último conocido, el de tus datos guardados o «Forever»; /oro reino lo cambia).
+-- Mercado: uno por reino y facción («Reino-Facción»). El reino lo decide Data.Realm (WoW Forever ya no lo da: el de tu
+-- hermandad, el último conocido, el de tus datos guardados o «Forever»; /oro reino lo cambia).
 local function marketKey()
   local ok, realm = pcall(Data.Realm)
   local faction = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or ""
@@ -659,7 +659,7 @@ local HELP = {
   "/oro comision 5 — porcentaje que se queda la subasta (por defecto 5)",
   "/oro tabla — precios guardados de la lista vigilada, para copiarlos a Excel",
   "/oro vigilar [enlace] — guarda también los precios de ese objeto (hasta 40)  ·  /oro olvidar [enlace]",
-  "/oro reino — el reino de tus precios (WoW Forever ya no lo da)  ·  /oro reino <nombre> para usar el de tu hermandad (con sus mayúsculas)  ·  /oro reino borrar",
+  "/oro reino — el reino de tus precios (WoW Forever ya no lo da; lo acuerda tu hermandad)  ·  /oro reino <nombre> lo pone a mano (con sus mayúsculas)  ·  /oro reino borrar",
   "/oro sondeo — diagnóstico para pegarlo en una incidencia (sin nombres de personajes ni oro)",
   "/oro opciones — panel de opciones (también: auto, minimapa, sonido, info on|off)",
 }
@@ -844,11 +844,90 @@ local function tableCommand()
 end
 
 -- /oro reino [<nombre>|borrar]: el reino del mercado («Reino-Facción»), del almacén de la hermandad y de los precios
--- compartidos (Data.Realm). WoW Forever ya no lo da: quien entra en una hermandad que sigue con otro puede ponerlo a mano
--- para coincidir con ella. Si el juego lo da, manda el del juego.
+-- compartidos (Data.Realm). WoW Forever ya no lo da: desde la 0.6.1 los addons de la hermandad se ponen de acuerdo solos
+-- (Guild.lua, mensaje M1) y a mano solo hace falta con compañeros de versiones anteriores. Si el juego lo da (y no hay uno
+-- de tu hermandad), no se deja ponerlo a mano.
 local function realmLine()
   local realm, source = Data.Realm()
   return "reino: " .. realm .. " (" .. (Data.REALM_SOURCE_TEXT[source] or source) .. "). Mercado: " .. marketKey() .. "."
+end
+
+-- Otro reino: otro mercado y otro almacén de la hermandad (lo de la hermandad pasa al nuevo); todo se rehace con el
+-- nuevo, también la primera pasada de «Cuándo vender». El historial, el escáner y los precios compartidos leen el
+-- mercado al usarlo (History.CurrentMarket); lo guardado con el de antes se queda donde está.
+-- Los precios compartidos también: tu código en el nuevo y, en el PC del subidor, otra vez la petición de lo que se
+-- perdió (Relay.MarketChanged). lastMarket: el mercado que se está usando (para ver si cambia, followMarket).
+local lastMarket
+local function marketChanged()
+  Guild.UpdateKey()
+  lastMarket = marketKey()
+  timingCall("MarketChanged")
+  relayCall("MarketChanged")
+  invalidateMembers(); invalidateSpecTips(); refreshSoon()
+end
+
+-- Los compañeros que siguen con la 0.6.0 no se enteran: con otro mercado, sus precios ya no llegan (tampoco al panel, si
+-- este es el PC del subidor) hasta que actualicen.
+local function guildMarketNotice()
+  say("tu hermandad usa el mercado " .. marketKey() .. ": a partir de ahora tus precios van ahí. Si algún compañero "
+    .. "sigue con la 0.6.0 en otro mercado, sus precios no te llegan hasta que actualice a la 0.6.1.")
+end
+
+-- 0.6.1: el reino también puede cambiar cuando se sabe la hermandad (al entrar, la hermandad carga unos segundos
+-- después del addon): el que usa tu hermandad lo recuerda la cuenta para cada hermandad (Data.Realm). Tras
+-- Guild.UpdateKey, si el mercado ya no es el de antes, lo mismo que con /oro reino (y, si es el de tu hermandad, el aviso).
+local function followMarket()
+  local key = marketKey()
+  if lastMarket and key ~= lastMarket then
+    marketChanged()
+    local _, source = Data.Realm()
+    if source == "hermandad" then guildMarketNotice() end
+  end
+  lastMarket = key
+end
+
+-- 0.6.1: tu hermandad usa otro reino (Guild.lua, mensaje M1). "adoptado": el tuyo pasa a ser el suyo (como con
+-- /oro reino, con un aviso); "manual": el tuyo lo pusiste con /oro reino, el suyo es menor y no cambia, pero se avisa
+-- una vez por reino y sesión; "otro": un compañero usa uno mayor que el tuyo puesto a mano (que puede ser el bueno,
+-- como aconsejaba la 0.6.0, o estar mal escrito): se dice sin dar por hecho que sea el de tu hermandad; "confirmado":
+-- el mercado no cambia, pero lo de la hermandad guardado con el reino de antes ya está en el de ahora (se repinta);
+-- "nadie": un compañero pregunta y nadie conectado tiene un reino que se diga (cada uno puede estar en un mercado
+-- distinto); "olvidado": un compañero sigue con uno que olvidaste con /oro reino borrar (no se toma; una vez por reino y
+-- sesión).
+local realmWarned = {}
+local function guildRealm(kind, realm)
+  if kind == "adoptado" then
+    marketChanged()
+    guildMarketNotice()
+  elseif kind == "confirmado" then
+    invalidateMembers(); refreshSoon()
+  elseif kind == "nadie" and not realmWarned.nadie then
+    realmWarned.nadie = true
+    local _, source = Data.Realm()
+    say("un compañero de tu hermandad pregunta qué reino usáis y ningún conectado lo sabe: este personaje usa el "
+      .. "mercado " .. marketKey() .. (source == "manual" and ", puesto con /oro reino (el addon no lo dice hasta "
+      .. "conocerlo)" or " (el addon no lo dice: lo saca de tu cuenta y puede ser de otro mundo)") .. ". Hasta que "
+      .. "entre alguien que ya use el de tu hermandad, podéis estar en mercados distintos sin compartir precios: compara "
+      .. "con el /oro reino de tus compañeros.")
+  elseif kind == "olvidado" and not realmWarned[kind .. realm] then
+    realmWarned[kind .. realm] = true
+    local mine, ours = marketKey(), Data.Realm()
+    say("un compañero de tu hermandad sigue con el mercado " .. realm .. (mine:match("%-[^%-]*$") or "") .. ", que "
+      .. "olvidaste con /oro reino borrar: este personaje no lo toma y sus precios van a " .. mine .. ". Para que lo "
+      .. "deje, que ponga a mano " .. (Data.RealmCandidate(ours) and "el tuyo en ese personaje: /oro reino " .. ours
+      or "el bueno en ese personaje: /oro reino <nombre>") .. ". Si era el bueno: /oro reino " .. realm .. ".")
+  elseif (kind == "manual" or kind == "otro") and not realmWarned[kind .. realm] then
+    realmWarned[kind .. realm] = true
+    local mine = marketKey()
+    local theirs = realm .. (mine:match("%-[^%-]*$") or "")
+    if kind == "manual" then
+      say("tu hermandad usa el mercado " .. theirs .. ", pero este personaje tiene puesto el suyo con /oro reino y sus "
+        .. "precios van a " .. mine .. ". Para usar el de tu hermandad: /oro reino borrar.")
+    else
+      say("un compañero de tu hermandad usa el mercado " .. theirs .. "; este personaje usa " .. mine .. ", puesto con "
+        .. "/oro reino. Si lo pusiste mal, /oro reino borrar vuelve a lo automático.")
+    end
+  end
 end
 
 local function realmCommand(input)
@@ -856,15 +935,34 @@ local function realmCommand(input)
   local _, source = Data.Realm()
   if rest == "" then
     say(realmLine())
-    if source ~= "juego" then
-      say("para compartir precios, todos en la hermandad tienen que usar el mismo: si usan otro, /oro reino <nombre> "
-        .. "(/oro reino borrar vuelve a lo automático).")
+    if source == "hermandad" then
+      -- Sin hermandad (la dejó), borrar solo lo quita de este personaje: no hay hermandad para la que olvidarlo.
+      local inGuild = type(IsInGuild) == "function" and IsInGuild()
+      say("lo acuerdan solos los addons de tu hermandad con la 0.6.1: todos los que la tienen usan el mismo mercado. "
+        .. (inGuild and "Si no es el bueno, /oro reino borrar lo olvida y ya no lo toma de tus compañeros."
+          or "Si no es el bueno, /oro reino borrar lo quita."))
+    elseif source ~= "juego" then
+      say("para compartir precios, todos en la hermandad tienen que usar el mismo: desde la 0.6.1 el addon lo acuerda "
+        .. "solo con los compañeros que también la tienen, en cuanto coincidáis conectados. Si alguno sigue con una "
+        .. "versión anterior, que actualice (/oro reino <nombre> lo pone a mano, pero este personaje deja de seguir el "
+        .. "de tu hermandad; /oro reino borrar vuelve a lo automático).")
     end
     return
   end
   if Data.Normalize(rest) == "borrar" then
-    Data.SetRealm(false)
-    say("he borrado el reino guardado de este personaje. Ahora, " .. realmLine())
+    local result, old = Data.SetRealm(false)
+    if result == "hermandad" then
+      say("he olvidado el reino de tu hermandad, " .. tostring(old) .. ", en este personaje (y, para esta hermandad, en "
+        .. "tu cuenta): ya no lo toma aunque lo diga un compañero, y el addon acuerda otro con los conectados (si alguno "
+        .. "sigue con él, te avisa). Si era el bueno: /oro reino " .. tostring(old) .. ". Ahora, " .. realmLine())
+    elseif source == "manual" or source == "hermandad" then
+      say("he borrado el reino guardado de este personaje. Ahora, " .. realmLine())
+    elseif source == "juego" then
+      say("el juego da el reino (" .. Data.Realm() .. ") y es el que se usa: no hay nada que borrar.")
+    else
+      say("este personaje no tiene un reino puesto a mano ni tomado de tu hermandad: sigue con lo automático, "
+        .. realmLine() .. " Si no es el bueno, ponlo a mano: /oro reino <nombre>.")
+    end
   elseif source == "juego" then
     say("el juego da el reino (" .. Data.Realm() .. ") y es el que se usa: no hace falta ponerlo a mano.")
     return
@@ -881,11 +979,8 @@ local function realmCommand(input)
       say("ojo: las mayúsculas cuentan. Escríbelo exactamente igual que sale en el /oro reino de tus compañeros.")
     end
   end
-  -- Otro reino: otro mercado y otro almacén de la hermandad (lo de la hermandad pasa al nuevo); todo se rehace con el
-  -- nuevo, también la primera pasada de «Cuándo vender».
-  Guild.UpdateKey()
-  timingCall("MarketChanged")
-  invalidateMembers(); invalidateSpecTips(); refreshSoon()
+  -- Otro reino: otro mercado (y, si cuenta, se lo dice a la hermandad: Guild.UpdateKey).
+  marketChanged()
 end
 
 local function probeCommand()
@@ -1047,6 +1142,7 @@ function handlers.ADDON_LOADED(name)
   importRosterSoon = throttle(5, function()
     safely("el roster", function()
       local key = Guild.UpdateKey()
+      followMarket() -- la hermandad que carga tarde puede traer su reino (0.6.1)
       -- Solo si cambió algo: el cliente manda GUILD_ROSTER_UPDATE cada vez que alguien entra o sale del juego.
       local _, changed = Guild.ImportRoster()
       if changed or key ~= rosterKey then rosterKey = key; invalidateMembers(); refreshSoon() end
@@ -1063,6 +1159,7 @@ function handlers.ADDON_LOADED(name)
 
   Prices.Init(db.prices, cdb.merchant)
   Guild.Init(db, selfInfo, cdb)
+  Guild.OnRealmChange(guildRealm)
   local modes = {}
   for _, key in ipairs(Engine.MODE_ORDER) do modes[#modes + 1] = {key = key, label = Engine.MODES[key].label} end
   safely("la ventana", UI.Create, {position = db.window, onMode = Core.SetMode, onRefresh = Core.Refresh,
@@ -1076,6 +1173,7 @@ function handlers.ADDON_LOADED(name)
     OroHermandadHist = History.Load(OroHermandadHist, {db = db, market = marketKey, version = Core.VERSION,
                                                        dbLoaded = dbLoaded})
   end)
+  lastMarket = marketKey() -- el de partida (followMarket)
   -- Precios compartidos con la hermandad: sin nada en el chat (un fallo queda para /oro sondeo). Lo que llega de los
   -- compañeros repinta igual que un escaneo propio.
   local okRelay, relayError = relayCall("Init", db, cdb)
@@ -1178,7 +1276,11 @@ function handlers.PLAYER_LOGIN()
   updateProfessions()
   safely("el botón del minimapa", Extras.CreateMinimapButton)
   if type(C_GuildInfo) == "table" and type(C_GuildInfo.GuildRoster) == "function" then pcall(C_GuildInfo.GuildRoster) end
-  after(15, function() Guild.UpdateKey(); Guild.Announce(); Guild.Request(); importRosterSoon() end)
+  -- 0.6.1: con la hermandad ya identificada, también el reino que usas (Guild.StartRealm; si aún no ha cargado, en
+  -- cuanto se sepa).
+  after(15, function()
+    Guild.UpdateKey(); followMarket(); Guild.StartRealm(); Guild.Announce(); Guild.Request(); importRosterSoon()
+  end)
   -- Después del anuncio: tu código, el aviso del subidor y, en ese PC, la petición de los precios que se perdió.
   after(25, function() relayCall("Login"); refreshSoon() end)
   -- «Cuándo vender»: primera pasada por lo guardado, 30 s después de entrar.
@@ -1366,7 +1468,7 @@ function handlers.PLAYER_LOGOUT()
   timingCall("BeforeSave")
 end
 
-function handlers.PLAYER_GUILD_UPDATE() Guild.UpdateKey(); invalidateMembers(); importRosterSoon() end
+function handlers.PLAYER_GUILD_UPDATE() Guild.UpdateKey(); followMarket(); invalidateMembers(); importRosterSoon() end
 function handlers.GUILD_ROSTER_UPDATE() importRosterSoon() end
 
 function handlers.CHAT_MSG_ADDON(prefix, text, channel, sender)

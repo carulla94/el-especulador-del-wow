@@ -610,7 +610,7 @@ test("Una OroHermandadHist de la 0.3.1 (esquema 1) pasa al 2 sin perder nada", f
   local H = freshHistory(unit)
   local loaded = H.Load(copy(file.OroHermandadHist), {db = copy(file.OroHermandadDB), market = function() return MARKET end})
   current = nil
-  eq(loaded.schema, 2); eq(loaded.addon, "0.6.0")
+  eq(loaded.schema, 2); eq(loaded.addon, "0.6.1")
   local n = 0
   for key, market in pairs(before.markets) do
     local now = loaded.markets[key]
@@ -639,7 +639,7 @@ test("Una OroHermandadHist del esquema 2 se carga y se guarda sin cambiar nada (
   -- El archivo es de la 0.4.0: al cargarlo solo cambia la versión que lo escribe.
   eq(file.OroHermandadHist.addon, "0.4.0")
   local expected = copy(file.OroHermandadHist)
-  expected.addon = "0.6.0"
+  expected.addon = "0.6.1"
   eq(dump(loaded), dump(expected), "idéntica al cargar")
   H.BeforeSave()
   eq(dump(loaded), dump(expected), "idéntica al guardar")
@@ -2227,13 +2227,15 @@ end)
 -- 0.6.0: WoW Forever ya no da el reino (las tres funciones del juego dan "")
 ---------------------------------------------------------------------------
 test("Reino vacío: dos 0.6.0 comparten (remitente «Nombre-» y «Nombre») y tu código es el que calculan los demás", function()
-  -- Los dos tienen la OroHermandadHist de antes (cuando el juego daba el reino): los dos usan ese reino (Data.Realm,
-  -- "datos"), el mismo mercado y el mismo código para cada uno. El servidor los nombra «Nombre-» (sin reino).
+  -- Los dos tienen la OroHermandadHist de antes (cuando el juego daba el reino) y el reino que les sacó de ella la 0.6.0:
+  -- los dos usan ese reino (Data.Realm, "datos"), el mismo mercado y el mismo código para cada uno. El servidor los
+  -- nombra «Nombre-» (sin reino).
   local OLD, guild = "CAMWOWEU4Realm4PvP", "Los Sin Reino"
   local key = OLD .. "-Alliance"
   local function oldHist() return {schema = 2, addon = "0.5.1", markets = {[key] = {items = {}, dep = {}, updated = unix() - 86400}}} end
-  local a = newClient({name = "Sinreino", realm = "", guild = guild, hist = oldHist(), members = false})
-  local b = newClient({name = "Otra", realm = "", guild = guild, hist = oldHist(), members = false})
+  local function oldChar() return {realm = OLD, realmFrom = "datos"} end
+  local a = newClient({name = "Sinreino", realm = "", guild = guild, hist = oldHist(), cdb = oldChar(), members = false})
+  local b = newClient({name = "Otra", realm = "", guild = guild, hist = oldHist(), cdb = oldChar(), members = false})
   login(a, 30); login(b, 30)
   current = a
   eq(a.History.CurrentMarket(), key)

@@ -5,6 +5,8 @@
 -- mensajes P3 y Q3): van en una cola aparte de menos prioridad (lo de profesiones nunca espera detrás) y nunca salen en
 -- combate, en mazmorras o bandas ni con los mensajes de addon restringidos. Los nombres de los personajes no salen del
 -- juego: quien recibe identifica a quien envía con un código seudónimo (ver Relay.lua).
+-- Desde la 0.6.1 cada addon dice también a la hermandad el reino que usa (mensaje M1, ver «El reino de la hermandad»),
+-- para que toda la hermandad use el mismo mercado.
 local _, ns = ...
 local Data = ns.Data
 local Guild = {}
@@ -26,6 +28,16 @@ local MAX_QTY_V020 = 100       -- la versión 0.2.0 rechaza más y perdería la 
 local NOGUILD = "_sinhermandad"
 local RELAY_MAX_QUEUE = 64     -- mensajes de precios (P3/Q3) en su cola, como mucho
 local RELAY_KINDS = {P3 = true, Q3 = true}
+local REALM_KIND = "M1"        -- 0.6.1: el reino que usa cada addon
+local REALM_LOGIN_DELAY = {2, 20}   -- al entrar, se dice tras unos segundos al azar (si nadie lo ha dicho ya)
+local REALM_REPLY_DELAY = {3, 30}   -- una respuesta espera unos segundos al azar (con muchos, contesta el primero)
+local REALM_CHANGE_DELAY = {2, 8}   -- tras cambiar de reino a media sesión (/oro reino), se dice enseguida (al azar:
+                                    -- si cambian varios a la vez, uno lo dice por todos)
+local REALM_REPLY_COOLDOWN = 300    -- cada addon responde como mucho una vez cada 5 min
+local REALM_MAX_SENDS = 12          -- y dice el suyo sin que se lo pidan como mucho 12 veces por sesión (las respuestas,
+                                    -- con su espera de 5 min, no cuentan: si no, uno conectado mucho rato dejaría de
+                                    -- responder a los que entran)
+local REALM_HINT_DELAY = 45         -- un compañero pregunta y nadie responde en este rato: se avisa (una vez por sesión)
 
 local state = {
   db = nil, cdb = nil, getSelf = nil, key = nil, settled = false, legacy = nil, importedKey = nil, adopted = {},
@@ -34,6 +46,14 @@ local state = {
   repliedTo = {}, requestedAt = -math.huge, seq = 0,
   relayQueue = {}, relayHandler = nil, peerHook = nil,
 }
+-- El reino de la hermandad (M1). armed: ya se entró (Guild.StartRealm); current: lo que este addon dice ahora (el
+-- reino, "" si pregunta) y guild, a qué hermandad; need: "announce" o "reply" pendiente; needAt y coveredAt: turnos
+-- (seq) de lo último que pidió decirlo y de lo último que lo hizo innecesario (alguien dijo uno igual o menor).
+-- heardAt: cuándo se oyó por última vez un reino que cuenta; hint: la pregunta sin respuesta ya se avisó (o espera).
+local realmState = {armed = false, current = nil, guild = nil, need = nil, needAt = 0, coveredAt = 0, seq = 0,
+                    timerAt = nil, token = 0, lastReply = -math.huge, sends = 0, handler = nil, heardAt = -math.huge,
+                    hint = nil}
+local realmChanged -- (más abajo) Guild.UpdateKey avisa de un reino o una hermandad nuevos
 
 local SEND = type(Enum) == "table" and Enum.SendAddonMessageResult or nil
 local SUCCESS = (SEND and SEND.Success) or 0
@@ -401,9 +421,18 @@ end
 --   «Forever/Hermandad», cuando ya hay uno de verdad (de /oro reino, del juego o de tus datos), solo si este personaje
 --   lo usó con el reino de reserva («fijo»; markFallback) y ningún personaje lo usa con «Forever» elegido; lo apuntado
 --   en el personaje se quita igual (ya sabe su reino);
---   la clave de antes en esta sesión: /oro reino (o borrar), o el juego o tus datos dan el reino a media sesión.
+--   la clave de antes en esta sesión: /oro reino (o borrar), o el juego o tus datos dan el reino a media sesión;
+--   la del reino que usaba este personaje antes de pasar al de su hermandad (0.6.1, Data.PreviousRealm): puede haber
+--   sido en otra sesión (otro personaje de la cuenta lo oyó) o antes de saberse la hermandad.
 local function adoptOtherRealms(guildName, key, source)
   adoptBucket("/" .. guildName, key)
+  local prevRealm = type(Data) == "table" and type(Data.PreviousRealm) == "function" and Data.PreviousRealm() or nil
+  if type(prevRealm) == "string" then
+    adoptBucket(prevRealm .. "/" .. guildName, key)
+    -- Una vez: si otro personaje de la cuenta sigue con ese reino, lo que guarde después con él es suyo.
+    local prevCdb = charDB()
+    if prevCdb then prevCdb.realmPrev = nil end
+  end
   local fallback = type(Data) == "table" and Data.FALLBACK_REALM
   local cdb = charDB()
   if source and source ~= "fijo" and type(fallback) == "string" and cdb and cdb.fallbackGuild ~= nil then
@@ -439,6 +468,7 @@ function Guild.UpdateKey()
   end
   state.key = key
   migrateLegacy()
+  realmChanged()
   return key
 end
 
@@ -623,6 +653,230 @@ local function peerSeen(sender, kind, channel)
 end
 
 ---------------------------------------------------------------------------
+-- El reino de la hermandad (0.6.1, mensaje M1)
+---------------------------------------------------------------------------
+-- Antes del cambio del cliente, el juego daba a personajes del mismo mundo reinos internos distintos y cada addon
+-- resuelve el suyo (Data.Realm): la hermandad quedaba partida en mercados que no se pasan precios. Por eso cada addon
+-- dice a su hermandad el reino que usa, "M1|<reino>" (solo si cuenta: Data.SharedRealm), una vez al entrar y cuando
+-- cambia a media sesión; uno cuyo reino no cuenta («Forever» de reserva, o uno puesto a mano que no se dice) pregunta
+-- con "M1|". Quien oye uno menor que el suyo pasa a él (Data.HearRealm; Core lo avisa en el chat; uno puesto a mano no
+-- cambia, pero se le avisa); quien oye uno mayor, o la pregunta, responde con el suyo. Así todos acaban en el menor,
+-- también a través de un compañero que ya lo tiene, y como el reino solo baja no hay idas y vueltas.
+-- Para que en una hermandad de 40 no responda todo el mundo: lo que se dice espera unos segundos al azar y no sale si
+-- entretanto alguien dijo uno igual o menor (lo han oído todos), ni aunque ya estuviera en la cola; una pregunta
+-- tampoco sale si otro ya preguntó. Cada addon responde como mucho una vez cada 5 min y dice el suyo sin que se lo
+-- pidan como mucho 12 veces por sesión. Si un compañero pregunta, nadie conectado tiene un reino que se diga y el tuyo
+-- cuenta pero no se dice (puesto a mano sin conocerlo, o de tu cuenta y quizá de otro mundo), Core lo avisa una vez por
+-- sesión (cada uno puede estar en un mercado distinto). Uno que olvidaste con /oro reino borrar no se toma aunque lo
+-- diga un compañero (Data.HearRealm: "olvidado"; Core lo avisa una vez).
+-- Va en la cola de profesiones, delante de lo que espera en ella (así sale a sus segundos al azar y no todos a
+-- la vez detrás de las respuestas por susurro de un login masivo): un mensaje corto que nunca quita sitio a los
+-- precios. Solo por el canal de la hermandad (nunca por susurro, y lo que llega por susurro no cuenta) y sin nombres
+-- de personajes: solo el reino. Las versiones de antes no conocen M1 y lo ignoran (Guild.Handle: tipo desconocido).
+
+-- Unos segundos al azar dentro de range, con decimales: dos compañeros casi nunca responden en el mismo instante.
+local function realmRandom(range)
+  local ok, n = pcall(math.random)
+  if not ok or type(n) ~= "number" or n ~= n or n < 0 or n > 1 then n = 0 end
+  return range[1] + n * (range[2] - range[1])
+end
+
+local function realmTurn() realmState.seq = realmState.seq + 1; return realmState.seq end
+
+-- Lo que diría ahora este addon y el reino que dice: "M1|<reino>" si el tuyo cuenta o, si no (el de reserva, uno puesto
+-- a mano que no se dice), "M1|" y "": pregunta (quien tenga uno que cuenta responde). nil si no se puede saber.
+local function realmMessage()
+  if type(Data) ~= "table" or type(Data.SharedRealm) ~= "function" then return nil end
+  local ok, realm = pcall(Data.SharedRealm)
+  if not ok or secret(realm) then return nil end
+  if type(realm) == "string" and realm ~= "" then return REALM_KIND .. "|" .. realm, realm end
+  return REALM_KIND .. "|", ""
+end
+
+-- Un M1 en la cola de profesiones: delante de lo que espera (detrás solo de una serie que ya empezó a salir).
+local function enqueueRealm(msg)
+  local at = 1
+  while state.queue[at] and state.queue[at].series and state.queue[at].series.started do at = at + 1 end
+  table.insert(state.queue, at, {msg = msg, channel = "GUILD", kind = "realm", queuedAt = clock()})
+  if state.sending and state.waitingRelay then schedulePump(0.2) else startPump() end
+end
+
+-- El M1 que espera en la cola sin haber salido (o nil).
+local function queuedRealm()
+  for _, entry in ipairs(state.queue) do if entry.kind == "realm" then return entry end end
+  return nil
+end
+
+-- Fuera de la cola el M1 que aún no salió: ya no hace falta (alguien dijo uno igual o menor) o ya no es lo que dirías.
+local function dropQueuedRealm()
+  if queuedRealm() then state.queue = without(state.queue, function(entry) return entry.kind == "realm" end) end
+end
+
+local fireRealm
+local function scheduleRealm(delay)
+  local rs = realmState
+  local at = clock() + delay
+  if rs.timerAt and rs.timerAt <= at then return end
+  rs.timerAt, rs.token = at, rs.token + 1
+  local token = rs.token
+  after(delay, function()
+    if token ~= rs.token then return end
+    rs.timerAt = nil
+    fireRealm()
+  end)
+end
+
+fireRealm = function()
+  local rs = realmState
+  if not rs.need then return end
+  if rs.coveredAt > rs.needAt then rs.need = nil; return end -- alguien ya dijo uno igual o menor: lo han oído todos
+  if not state.key or state.key == NOGUILD then return end -- se dice cuando se sepa la hermandad (realmChanged)
+  if rs.need == "reply" then
+    local wait = rs.lastReply + REALM_REPLY_COOLDOWN - clock()
+    if wait > 0 then scheduleRealm(wait + realmRandom(REALM_REPLY_DELAY)); return end
+  end
+  local msg, said = realmMessage()
+  -- Una respuesta solo con un reino que cuenta (preguntar es cosa del anuncio al entrar). El tope de la sesión, solo
+  -- para lo que se dice sin que lo pidan: las respuestas ya esperan 5 min entre una y otra.
+  local reply = rs.need == "reply"
+  if not msg or (reply and said == "") or (not reply and rs.sends >= REALM_MAX_SENDS) then rs.need = nil; return end
+  local queued = queuedRealm()
+  if queued and queued.msg == msg then rs.need = nil; return end -- ya espera en la cola: sale ese
+  dropQueuedRealm()
+  if reply then rs.lastReply = clock() else rs.sends = rs.sends + 1 end
+  rs.need, rs.current, rs.coveredAt = nil, said, realmTurn()
+  enqueueRealm(msg)
+end
+
+-- ¿Tu M1 de ahora ya espera en la cola? Entonces responde por ti.
+local function realmWaiting()
+  local queued = queuedRealm()
+  return queued ~= nil and queued.msg == realmMessage()
+end
+
+-- Hay que decirlo: "announce" (al entrar o tras un cambio) o "reply" (alguien tiene uno mayor o pregunta).
+local function needRealm(kind, delay)
+  local rs = realmState
+  if kind == "announce" or not rs.need then rs.need = kind end
+  rs.needAt = realmTurn()
+  scheduleRealm(delay)
+end
+
+-- Guild.UpdateKey: con la hermandad ya sabida, si lo que este addon dice cambió (/oro reino, /oro reino borrar, la
+-- hermandad que carga tarde y da el reino de tus datos) o estás en otra hermandad, se dice; y lo que esperaba a la
+-- hermandad, sale.
+realmChanged = function()
+  local rs = realmState
+  if not rs.armed or not state.key or state.key == NOGUILD then return end
+  local guild = state.key:match("/([^/]*)$")
+  local _, said = realmMessage()
+  if said ~= rs.current or guild ~= rs.guild then
+    rs.current, rs.guild = said, guild
+    dropQueuedRealm() -- lo que esperaba en la cola ya no es lo que dices (o no es para esta hermandad)
+    if said ~= nil then needRealm("announce", realmRandom(REALM_CHANGE_DELAY)); return end
+  end
+  if rs.need and not rs.timerAt then scheduleRealm(realmRandom(REALM_CHANGE_DELAY)) end
+end
+
+local function realmHandler(kind, realm)
+  local rs = realmState
+  if not rs.handler then return end
+  local ok, err = pcall(rs.handler, kind, realm)
+  if not ok then Guild.realmError = tostring(err) end
+end
+
+-- ¿Usas un reino que cuenta pero no se dice? Uno puesto con /oro reino que no conoces, o uno de tu cuenta que puede ser
+-- de otro mundo (Data.SharedRealm): dos así, con reinos distintos, se quedan cada uno en el suyo sin saberlo. Con
+-- «Forever», los que preguntan usan el mismo: no hace falta avisar.
+local function unsaidCandidate()
+  if type(Data) ~= "table" or type(Data.Realm) ~= "function" or type(Data.RealmCandidate) ~= "function" then return false end
+  local ok, realm = pcall(Data.Realm)
+  return ok and Data.RealmCandidate(realm) == true
+end
+
+-- Un compañero pregunta y este addon tampoco tiene un reino que se diga: si en REALM_HINT_DELAY nadie dice uno, Core
+-- lo avisa (una vez por sesión). Solo con alguien más preguntando (quien entra solo no ve nada) y con un reino que
+-- cuenta y no se dice (unsaidCandidate).
+local function watchUnanswered()
+  local rs = realmState
+  if rs.hint then return end
+  rs.hint = "espera"
+  local askedAt = clock()
+  after(REALM_HINT_DELAY, function()
+    local _, said = realmMessage()
+    if rs.heardAt >= askedAt or said ~= "" or not unsaidCandidate() then rs.hint = nil; return end
+    rs.hint = "avisado"
+    realmHandler("nadie", "")
+  end)
+end
+
+-- Lo que dice un compañero ("" si pregunta). Solo llega por el canal de la hermandad.
+local function heardRealm(heard)
+  local rs = realmState
+  if type(heard) ~= "string" or #heard > 64 then return end
+  if heard == "" then
+    local _, said = realmMessage()
+    if said and said ~= "" then
+      if not realmWaiting() then needRealm("reply", realmRandom(REALM_REPLY_DELAY)) end
+    elseif said == "" then
+      -- Otro ya preguntó: quien tenga un reino que se dice responde a toda la hermandad (también a ti). Tu pregunta,
+      -- pendiente o en la cola, sobra.
+      if rs.need == "announce" then rs.coveredAt, rs.need, rs.timerAt, rs.token = realmTurn(), nil, nil, rs.token + 1 end
+      dropQueuedRealm()
+      watchUnanswered()
+    end
+    return
+  end
+  if type(Data) ~= "table" or type(Data.HearRealm) ~= "function" then return end
+  local ok, outcome = pcall(Data.HearRealm, heard)
+  if not ok then Guild.realmError = tostring(outcome); return end
+  -- Uno que olvidaste con /oro reino borrar: como si no se hubiera dicho (Core avisa una vez de que ese compañero sigue
+  -- con él).
+  if outcome == "olvidado" then realmHandler("olvidado", heard); return end
+  if outcome then rs.heardAt = clock() end
+  if outcome == "mayor" then
+    if not realmWaiting() then needRealm("reply", realmRandom(REALM_REPLY_DELAY)) end
+    return
+  end
+  if not outcome then return end -- no cuenta
+  -- Igual o menor que el tuyo (o el tuyo no se dice): ya no hace falta decir el tuyo ni preguntar (lo han oído todos).
+  -- Lo pendiente se olvida, también lo que ya esperaba en la cola: lo que haga falta después espera otra vez sus
+  -- segundos al azar.
+  rs.coveredAt, rs.need, rs.timerAt, rs.token = realmTurn(), nil, nil, rs.token + 1
+  dropQueuedRealm()
+  -- Si ahora dirías lo que se acaba de oír (pasas a él, o uno que no se decía pasa a decirse: "igual"), lo ha oído toda
+  -- la hermandad: no se repite (si no, el siguiente Guild.UpdateKey lo diría otra vez, y a la vez en todos).
+  local _, said = realmMessage()
+  if said == heard then rs.current = heard end
+  if outcome == "igual" and type(Data.PreviousRealm) == "function" and Data.PreviousRealm() then
+    -- Uno que no se decía pasa a ser el de este personaje: lo de su hermandad guardado con el suyo le sigue ya (el
+    -- mercado no cambia; Core repinta la hermandad).
+    Guild.UpdateKey()
+    realmHandler("confirmado", heard)
+  end
+  if outcome == "adoptado" or outcome == "manual" or outcome == "otro" then realmHandler(outcome, heard) end
+end
+
+-- Core, al entrar (con el anuncio de profesiones): a partir de ahora se dice el reino a la hermandad.
+function Guild.StartRealm()
+  local rs = realmState
+  if rs.armed then return end
+  rs.armed = true
+  local _, said = realmMessage()
+  rs.current = said
+  rs.guild = state.key and state.key ~= NOGUILD and state.key:match("/([^/]*)$") or nil
+  if said ~= nil then needRealm("announce", realmRandom(REALM_LOGIN_DELAY)) end
+end
+
+-- fn(kind, reino): "adoptado" (tu reino pasa a ser el de tu hermandad: Core cambia de mercado y lo avisa), "manual"
+-- (tu hermandad usa otro, menor, pero el tuyo lo pusiste con /oro reino), "otro" (un compañero usa uno mayor que el
+-- tuyo puesto con /oro reino, que no se dice: Data.HearRealm), "confirmado" (tu hermandad confirma el que usabas sin
+-- decirlo y lo de la hermandad guardado con el de antes ya le siguió), "olvidado" (un compañero usa uno que olvidaste
+-- con /oro reino borrar: no se toma) o "nadie" (un compañero pregunta y nadie conectado tiene un reino que se diga;
+-- reino "").
+function Guild.OnRealmChange(fn) realmState.handler = type(fn) == "function" and fn or nil end
+
+---------------------------------------------------------------------------
 -- Codificación
 ---------------------------------------------------------------------------
 function Guild.EncodeHello(level, profs, craftCount, seq)
@@ -696,7 +950,11 @@ function Guild.Handle(text, sender, channel)
   if not name or name == myName() then return false end
   local fields = split(text, "|")
   local kind = fields[1]
-  if kind == "R" .. PROTOCOL then
+  if kind == REALM_KIND then
+    -- El reino de un compañero (0.6.1): solo por el canal de la hermandad. Nunca cambia lo de profesiones.
+    if channel == "GUILD" and fields[2] then heardRealm(fields[2]) end
+    return false
+  elseif kind == "R" .. PROTOCOL then
     if channel == "GUILD" then Guild.Reply(sender) end
     peerSeen(sender, kind, channel)
     return false

@@ -347,22 +347,63 @@ Data.HOUSE_PROBE_IDS = {2589, 2592, 2770, 2771, 2772}
 --   "fijo"     ninguno de los anteriores: Data.FALLBACK_REALM, sin recordarlo (así gana uno de verdad en cuanto haya).
 --              Lo que se guardó con él («Forever-Alliance», «Forever/Hermandad») no cuenta como dato: es el mismo de
 --              reserva.
--- Solo guarda nombres de reino (OroHermandadCharDB.realm y realmFrom, OroHermandadDB.realms y dataRealms) y de
--- hermandad (OroHermandadDB.guildRealms), nunca de personajes.
+-- 0.6.1, el reino de tu hermandad ("hermandad"): antes del cambio del cliente, el juego daba a personajes del mismo mundo
+-- nombres internos distintos («CAMWOWEU4Realm4PvP» a uno, «CAMWOWEU4Realm6PvP» a su compañero) y cada addon resolvía
+-- el suyo: la hermandad quedaba partida en dos mercados que no se pasan precios. Una hermandad comparte subasta, así que
+-- todos tienen que usar el mismo: cada addon dice a su hermandad el reino que usa (Guild.lua, mensaje M1) y todos se
+-- quedan con el menor (comparación de texto) de los que se oyen. Solo cuentan los reinos con la forma de los del juego
+-- (Data.RealmCandidate): «Forever» o uno mal escrito con /oro reino nunca arrastran a nadie. Va así:
+--   "manual"    manda sobre todo (también sobre el del juego y el de tu hermandad): es lo que elegiste;
+--   "hermandad" el que usa tu hermandad. Lo recuerda este personaje (OroHermandadCharDB.realm) cuando lo oye él a su
+--               hermandad, y la cuenta, por facción y hermandad, el menor que han oído tus personajes
+--               (OroHermandadDB.agreedRealms[facción][hermandad]): tus otros personajes de esa hermandad lo usan en
+--               cuanto entran (los de otra hermandad, no). Se dice y manda sobre los demás, salvo uno de ellos que sea de
+--               este personaje, cuente y sea menor (ese pasa a ser el de tu hermandad en cuanto se lo dices; por ejemplo,
+--               si el juego vuelve a dar el reino y es menor); de los dos que se recuerdan, el menor. Como el reino solo
+--               baja, no hay idas y vueltas. Solo si tu cuenta puede tener personajes en dos mundos (splitAccount:
+--               conoce reinos distintos, del juego o de tus mercados), con hermandades que se llaman igual, el de la
+--               cuenta no se dice ni manda sobre el del personaje ni sobre uno que es de este personaje (ver abajo): el
+--               personaje pregunta (o dice el suyo) y manda lo que conteste su hermandad, aunque sea mayor (si es el
+--               mismo, pasa a ser de este personaje).
+-- Qué es «de este personaje» (lo único que se dice a la hermandad, además del de tu hermandad y del puesto a mano que ya
+-- conoces): el que da o dio el juego a este personaje; el que ya usaba con una versión anterior
+-- (OroHermandadCharDB.realmOwn: el que le sacó la 0.6.0 de tus datos o, si ya usaba el addon pero no la 0.6.0, el
+-- primero que saca esta versión de tus datos, como habría hecho la 0.6.0; se apunta una sola vez y /oro reino borrar no
+-- lo quita), pero solo si nada lo contradice: la 0.6.0 daba el mismo a todos los personajes de una facción, aunque
+-- fueran de dos mundos (dataOwnOk); y el que tenía su hermandad en la 0.5.x (guildRealms). Lo que esta versión saca de
+-- los datos de la cuenta para un personaje nuevo (sin nada guardado de antes) y el de otro personaje («cuenta») pueden
+-- ser de otro mundo: se usan, pero no se dicen (el addon pregunta a la hermandad) y el de la hermandad manda sobre ellos
+-- aunque sea mayor.
+-- Al pasar al de tu hermandad se apunta el que usaba antes (OroHermandadCharDB.realmPrev): Guild.lua se trae lo que su
+-- hermandad tenía guardado con él. /oro reino borrar con el de tu hermandad lo olvida (en el personaje y, para esa
+-- hermandad, en la cuenta) y la cuenta lo apunta como olvidado para esa hermandad (OroHermandadDB.rejectedRealms
+-- [facción][hermandad]): ya no se toma aunque lo diga un compañero (así se deshace uno que no era: falso, de otro
+-- mundo), hasta que lo pongas tú con /oro reino <nombre>. Uno de este personaje no se borra: si no es el bueno, se
+-- pone a mano el de su hermandad (/oro reino <nombre>), que manda sobre él, y el suyo ya no se dice.
+-- Solo guarda nombres de reino (OroHermandadCharDB.realm, realmFrom, realmOwn y realmPrev, OroHermandadDB.realms,
+-- dataRealms, agreedRealms y rejectedRealms) y de hermandad (OroHermandadDB.guildRealms, agreedRealms y
+-- rejectedRealms), nunca de personajes.
 Data.FALLBACK_REALM = "Forever"
 Data.REALM_SOURCE_TEXT = {
+  hermandad = "el que usa tu hermandad",
   juego = "el reino lo da el juego",
   guardado = "el juego no da el reino: el que dio antes a este personaje",
   manual = "el juego no da el reino: el que pusiste con /oro reino",
   cuenta = "el juego no da el reino: el que dio antes a otro personaje de tu cuenta",
   datos = "el juego no da el reino: el de tus datos guardados",
   fijo = "el juego no da el reino y no hay ninguno guardado: «" .. Data.FALLBACK_REALM
-    .. "»; si tu hermandad usa otro, /oro reino <nombre>",
+    .. "», hasta que lo diga un compañero de tu hermandad con la 0.6.1",
 }
-local REALM_FROM = {juego = true, datos = true, manual = true} -- de dónde salió el reino recordado del personaje
+-- De dónde salió el reino recordado del personaje.
+local REALM_FROM = {juego = true, datos = true, manual = true, hermandad = true}
 local FACTIONS = {Alliance = true, Horde = true}
 local FACTION_WORDS = {alliance = true, horde = true} -- «-Alliance» copiado de la línea «Mercado:» (/oro reino)
+local REJECTED_MAX = 16 -- reinos olvidados con /oro reino borrar que se recuerdan por hermandad (rejectedRealms)
 local realmDB, realmCDB -- OroHermandadDB y OroHermandadCharDB (Data.RealmInit; antes, las globales)
+-- Solo en esta sesión: lo que /oro reino borrar (on) y /oro reino <nombre> tienen que apuntar para tu hermandad si se
+-- escriben estando en una cuyo nombre aún no ha cargado: {realm, on}, por orden. Ver Data.SetRealm. Sin nombres de
+-- personajes.
+local pendingReject
 
 local function readable(value)
   if value == nil or type(issecretvalue) ~= "function" then return value end
@@ -381,6 +422,18 @@ function Data.CleanRealm(value)
   return clean
 end
 local function isClean(value) return value ~= nil and Data.CleanRealm(value) == value end
+
+-- ¿Tiene la forma de los reinos que daba el juego («CAMWOWEU4Realm4PvP»: «CAMWOW», la región en mayúsculas y su número,
+-- «Realm» y su número y, detrás, letras o cifras; 64 bytes como mucho)? Solo esos cuentan para el reino de la
+-- hermandad; «Forever» (el de reserva) y lo escrito de otra forma («CAMWOW0», por ejemplo, que iría delante de todos),
+-- nunca. Con esa forma ya es un reino limpio (Data.CleanRealm: sin espacios, guiones, «|» ni caracteres de control), y
+-- así no hace falta limpiarlo en cada llamada (Data.Realm la usa a menudo).
+Data.REALM_CANDIDATE = "^CAMWOW%u+%d+Realm%d+%w*$"
+function Data.RealmCandidate(value)
+  value = readable(value)
+  return type(value) == "string" and #value <= 64 and value:find(Data.REALM_CANDIDATE) ~= nil
+end
+local candidate = Data.RealmCandidate
 
 local function stores()
   local db = realmDB or OroHermandadDB
@@ -493,6 +546,13 @@ local function guildName()
   return (type(name) == "string" and name ~= "") and name or nil
 end
 
+-- ¿Estás en una hermandad cuyo nombre aún no ha cargado (al entrar tarda unos segundos)?
+local function guildLoading()
+  if type(IsInGuild) ~= "function" then return false end
+  local ok, inGuild = pcall(IsInGuild)
+  return (ok and readable(inGuild) and guildName() == nil) and true or false
+end
+
 -- Cuándo se vio por última vez a alguien de un almacén de la hermandad (0 si nunca).
 local function guildBucketTime(bucket)
   local at = 0
@@ -525,10 +585,10 @@ local function guildRealmsFrom(guilds)
   return out
 end
 
--- El reino que tenía tu hermandad actual en la 0.5.x, o nil.
-local function realmFromGuild(db)
+-- El reino que tenía tu hermandad actual (name, o la de ahora) en la 0.5.x, o nil.
+local function realmFromGuild(db, name)
   local known = db and type(db.guildRealms) == "table" and db.guildRealms or nil
-  local name = known and guildName()
+  name = known and (name or guildName())
   local realm = name and known[name]
   return (isClean(realm) and realm ~= Data.FALLBACK_REALM) and realm or nil
 end
@@ -541,7 +601,22 @@ function Data.RealmInit(db, cdb)
     if not isClean(realmCDB.realm) then realmCDB.realm = nil end
     -- El de reserva sacado de «Forever-Alliance» no es un dato (una versión de pruebas de la 0.6.0 lo recordaba).
     if realmCDB.realm == Data.FALLBACK_REALM and realmCDB.realmFrom == "datos" then realmCDB.realm = nil end
+    -- El de tu hermandad solo puede ser uno que cuenta (Data.RealmCandidate).
+    if realmCDB.realmFrom == "hermandad" and not candidate(realmCDB.realm) then realmCDB.realm = nil end
     if realmCDB.realm == nil or not REALM_FROM[realmCDB.realmFrom] then realmCDB.realmFrom = nil end
+    -- El que ya usaba este personaje con una versión anterior (ver arriba), apuntado una sola vez: el reino; true, si ya
+    -- usaba el addon sin la 0.6.0 (se apunta el primero que se saque de tus datos); false, un personaje nuevo.
+    if realmCDB.realmOwn == nil then
+      local from = realmCDB.realmFrom
+      if realmCDB.realm ~= nil and from ~= "manual" and from ~= "hermandad" then
+        realmCDB.realmOwn = realmCDB.realm
+      else
+        realmCDB.realmOwn = next(realmCDB) ~= nil
+      end
+    elseif type(realmCDB.realmOwn) ~= "boolean" and not isClean(realmCDB.realmOwn) then
+      realmCDB.realmOwn = false
+    end
+    if not isClean(realmCDB.realmPrev) then realmCDB.realmPrev = nil end
   end
   if realmDB and realmDB.realms ~= nil then
     local clean = {}
@@ -551,6 +626,38 @@ function Data.RealmInit(db, cdb)
       end
     end
     realmDB.realms = next(clean) and clean or nil
+  end
+  -- Los de tus hermandades, por facción y hermandad: solo los que cuentan, con un nombre de hermandad válido.
+  if realmDB and realmDB.agreedRealms ~= nil then
+    local clean, saved = {}, realmDB.agreedRealms
+    for faction in pairs(FACTIONS) do
+      local byGuild = type(saved) == "table" and saved[faction]
+      for name, realm in pairs(type(byGuild) == "table" and byGuild or {}) do
+        if goodGuildName(name) and candidate(realm) then
+          clean[faction] = clean[faction] or {}
+          clean[faction][name] = realm
+        end
+      end
+    end
+    realmDB.agreedRealms = next(clean) and clean or nil
+  end
+  -- Los olvidados con /oro reino borrar, igual (como mucho REJECTED_MAX por hermandad).
+  if realmDB and realmDB.rejectedRealms ~= nil then
+    local clean, saved = {}, realmDB.rejectedRealms
+    for faction in pairs(FACTIONS) do
+      local byGuild = type(saved) == "table" and saved[faction]
+      for name, set in pairs(type(byGuild) == "table" and byGuild or {}) do
+        local count = 0
+        for realm, flag in pairs(goodGuildName(name) and type(set) == "table" and set or {}) do
+          if flag == true and candidate(realm) and count < REJECTED_MAX then
+            clean[faction] = clean[faction] or {}
+            clean[faction][name] = clean[faction][name] or {}
+            clean[faction][name][realm], count = true, count + 1
+          end
+        end
+      end
+    end
+    realmDB.rejectedRealms = next(clean) and clean or nil
   end
   -- Los reinos de las hermandades de la 0.5.x se anotan una sola vez (la primera vez que carga esta versión), antes de
   -- que el almacén de la hermandad cambie de clave: /oro reino lo mueve al reino nuevo y /oro reino borrar tiene que
@@ -580,38 +687,378 @@ function Data.RealmInit(db, cdb)
   end
 end
 
--- El reino que usa el addon y de dónde sale (ver arriba). Siempre devuelve un reino válido.
-function Data.Realm()
+-- Los reinos de tus hermandades que recuerda la cuenta (agreedRealms), uno detrás de otro.
+local function agreedValues(db)
+  local out = {}
+  for _, byGuild in pairs(db and type(db.agreedRealms) == "table" and db.agreedRealms or {}) do
+    if type(byGuild) == "table" then
+      for _, realm in pairs(byGuild) do out[#out + 1] = realm end
+    end
+  end
+  return out
+end
+
+-- ¿Olvidaste realm para tu hermandad (guild) con /oro reino borrar (rejectedRealms)?
+local function rejected(db, faction, guild, realm)
+  local byGuild = db and faction and guild and type(db.rejectedRealms) == "table" and db.rejectedRealms[faction] or nil
+  local set = type(byGuild) == "table" and byGuild[guild] or nil
+  return type(set) == "table" and realm ~= nil and set[realm] == true
+end
+
+-- La cuenta apunta realm como olvidado para tu hermandad (true) o deja de hacerlo (false: /oro reino <nombre>).
+local function setRejected(db, faction, guild, realm, on)
+  if not (db and faction and goodGuildName(guild) and candidate(realm)) then return end
+  local all = type(db.rejectedRealms) == "table" and db.rejectedRealms or nil
+  if on then
+    if not all then all = {}; db.rejectedRealms = all end
+    all[faction] = type(all[faction]) == "table" and all[faction] or {}
+    local set = type(all[faction][guild]) == "table" and all[faction][guild] or {}
+    all[faction][guild] = set
+    local count = 0
+    for _ in pairs(set) do count = count + 1 end
+    if not set[realm] and count >= REJECTED_MAX then set[next(set)] = nil end
+    set[realm] = true
+    return
+  end
+  local byGuild = all and all[faction]
+  local set = type(byGuild) == "table" and byGuild[guild] or nil
+  if type(set) ~= "table" or set[realm] == nil then return end
+  set[realm] = nil
+  if next(set) == nil then byGuild[guild] = nil end
+  if next(byGuild) == nil then all[faction] = nil end
+  if next(all) == nil then db.rejectedRealms = nil end
+end
+
+-- Uno más de los reinos que cuentan que el juego dio a tu cuenta (splitAccount): first, el primero que se ha visto (o
+-- nil); devuelve el primero y si known es otro distinto.
+local function differs(first, known)
+  if not candidate(known) then return first, false end
+  if first == nil then return known, false end
+  return first, known ~= first
+end
+
+-- ¿Tus precios (markets) tienen el reino realm de una hermandad de la 0.5.x (que no apunta su facción) solo con la otra
+-- facción? Entonces es de la otra: una hermandad de la Horda en otro mundo no dice nada de la Alianza.
+local function otherFactionOnly(markets, realm, faction)
+  if not (markets and faction and type(realm) == "string") or markets[realm .. "-" .. faction] ~= nil then return false end
+  for f in pairs(FACTIONS) do
+    if f ~= faction and markets[realm .. "-" .. f] ~= nil then return true end
+  end
+  return false
+end
+
+-- ¿realm es uno que tu cuenta oyó u olvidó en alguna de tus hermandades (agreedRealms, rejectedRealms)? El mercado que
+-- tenga lo creó el addon al seguir a tu hermandad: no dice nada de otro mundo.
+local GUILD_MEMORY = {"agreedRealms", "rejectedRealms"}
+local function fromGuilds(db, realm)
+  for _, field in ipairs(GUILD_MEMORY) do
+    local all = db and db[field]
+    if type(all) == "table" then
+      for _, byGuild in pairs(all) do
+        if type(byGuild) == "table" then
+          for _, value in pairs(byGuild) do
+            if value == realm or (type(value) == "table" and value[realm] == true) then return true end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- ¿Tu cuenta conoce un reino que cuenta (Data.RealmCandidate) distinto de realm (sin realm: dos distintos)? Entonces
+-- puede tener personajes en dos mundos (o en uno con dos nombres internos, como el caso real): lo que guarda para todos
+-- sus personajes puede no ser de este. Una cuenta de un solo mundo no lo conoce (lo normal). Cuentan los que dio el
+-- juego: a este personaje (realmFrom "juego"), a tus personajes de tu facción (OroHermandadDB.realms), el de tus precios
+-- al llegar la 0.6.0 o esta versión (dataRealms) y los de tus hermandades de la 0.5.x (guildRealms: sin su facción
+-- apuntada, salvo que tus precios lo tengan solo con la otra, otherFactionOnly); sin saberse tu facción, los de las dos.
+-- Con markets (para el de tu hermandad que recuerda la cuenta, agreedRealm), también los de tus mercados de tu facción
+-- que no salen de tus hermandades (fromGuilds): uno de otro mundo de la 0.5.x no se distingue de uno de un /oro reino
+-- de la 0.6.0, y para decir el de tus datos (dataOwnOk) eso no basta: si no, una hermandad entera que siguió el consejo
+-- de la 0.6.0 se quedaría preguntando. Sin tablas nuevas: Data.Realm la usa a menudo.
+local function splitAccount(db, cdb, faction, realm, markets)
+  local first, other = realm, false
+  if cdb and cdb.realmFrom == "juego" then
+    first, other = differs(first, cdb.realm)
+    if other then return true end
+  end
+  local realms = db and type(db.realms) == "table" and db.realms or nil
+  local data = db and type(db.dataRealms) == "table" and db.dataRealms or nil
+  for f in pairs(FACTIONS) do
+    if not faction or f == faction then
+      if realms then first, other = differs(first, realms[f]); if other then return true end end
+      if data then first, other = differs(first, data[f]); if other then return true end end
+    end
+  end
+  if db and type(db.guildRealms) == "table" then
+    local all = faction and savedMarkets() or nil
+    for _, known in pairs(db.guildRealms) do
+      if not otherFactionOnly(all, known, faction) then
+        first, other = differs(first, known)
+        if other then return true end
+      end
+    end
+  end
+  if markets then
+    for key in pairs(markets) do
+      local known, f
+      if type(key) == "string" then known, f = key:match("^(.+)%-(%a+)$") end
+      if known and FACTIONS[f] and (not faction or f == faction) and candidate(known) and not fromGuilds(db, known) then
+        first, other = differs(first, known)
+        if other then return true end
+      end
+    end
+  end
+  return false
+end
+
+-- El de tu hermandad (0.6.1) y si es seguro (confirmed: se dice y manda), o nil: el menor entre el que recuerda este
+-- personaje (lo oyó él a su hermandad) y el que recuerda la cuenta para tu facción y tu hermandad de ahora (guild). Si
+-- tu cuenta puede tener personajes en dos mundos (splitAccount, con tus mercados), el de la cuenta puede ser de una
+-- hermandad de otro mundo con el mismo nombre: manda el del personaje y, si no hay, el de la cuenta sin confirmar. Uno
+-- olvidado con /oro reino borrar (rejected) no cuenta.
+local function agreedRealm(db, cdb, faction, guild)
+  local mine = cdb and cdb.realmFrom == "hermandad" and candidate(cdb.realm) and cdb.realm or nil
+  if mine and rejected(db, faction, guild, mine) then mine = nil end
+  local byGuild = guild and faction and db and type(db.agreedRealms) == "table" and db.agreedRealms[faction] or nil
+  local shared = type(byGuild) == "table" and byGuild[guild] or nil
+  if not candidate(shared) or rejected(db, faction, guild, shared) then shared = nil end
+  if mine and (not shared or mine <= shared) then return mine, true end
+  if not shared then return nil, false end
+  local split = splitAccount(db, cdb, faction, nil, savedMarkets())
+  if mine and split then return mine, true end
+  return shared, not split
+end
+
+-- /oro reino borrar con el de tu hermandad: la cuenta lo olvida para tu facción y tu hermandad.
+local function forgetGuild(db, faction, guild)
+  local all = db and type(db.agreedRealms) == "table" and db.agreedRealms or nil
+  local byGuild = all and faction and guild and all[faction]
+  if type(byGuild) ~= "table" or byGuild[guild] == nil then return end
+  byGuild[guild] = nil
+  if next(byGuild) == nil then all[faction] = nil end
+  if next(all) == nil then db.agreedRealms = nil end
+end
+
+-- ¿Lo que este personaje ya usaba, sacado de los datos de la cuenta (realmOwn), es de verdad suyo? La 0.6.0 daba el
+-- mismo a todos los personajes de una facción, también si la cuenta tiene personajes en dos mundos: dicho a la
+-- hermandad, uno de otro mundo que fuera menor se la llevaría entera a su mercado. Si se sabe el que tenía su hermandad
+-- en la 0.5.x (guildRealms), solo si es ese; si no, solo si el juego no dio a tu cuenta otro reino (splitAccount). Otra
+-- hermandad tuya de la 0.5.x con ese mismo reino, o un mercado de otro reino (de un /oro reino, como aconsejaba la
+-- 0.6.0, o del de tu hermandad), no lo contradicen: es lo normal en una cuenta de un solo mundo (cambiaste de hermandad,
+-- o la tuya es nueva). Sin nada que lo distinga, se dice. Lo único que no se distingue: una cuenta con personajes en dos
+-- mundos de la que el addon solo conoce uno (sus precios y sus hermandades de la 0.5.x son de ese) y un personaje que
+-- entró con la 0.6.0 en una hermandad del otro. Si ese reino es menor, su hermandad pasa a él: un mercado con el nombre
+-- de otro mundo, pero uno solo (los precios se siguen compartiendo). Se deshace poniendo a mano en ese personaje el de
+-- su hermandad (/oro reino <nombre>: deja de decir el suyo) y, en los compañeros que lo tomaron, /oro reino borrar.
+local function dataOwnOk(db, cdb, faction, guild, realm)
+  local fromGuild = guild and realmFromGuild(db, guild)
+  if fromGuild then return fromGuild == realm end
+  return not splitAccount(db, cdb, faction, realm)
+end
+
+-- La cuenta apunta que tu hermandad (guild) usa realm, si es menor que el que ya tenía apuntado para ella.
+local function rememberGuild(db, faction, guild, realm)
+  if not (db and faction and goodGuildName(guild) and candidate(realm)) then return end
+  if type(db.agreedRealms) ~= "table" then db.agreedRealms = {} end
+  local byGuild = db.agreedRealms[faction]
+  if type(byGuild) ~= "table" then byGuild = {}; db.agreedRealms[faction] = byGuild end
+  local known = byGuild[guild]
+  if not (candidate(known) and known <= realm) then byGuild[guild] = realm end
+end
+
+-- Este personaje pasa al reino de su hermandad: se recuerda, con el que usaba antes (realmPrev, para Guild.lua; el de
+-- reserva no, que Guild.lua lo trata aparte).
+local function adopt(cdb, realm, before)
+  if not cdb then return end
+  if isClean(before) and before ~= realm and before ~= Data.FALLBACK_REALM then cdb.realmPrev = before end
+  cdb.realm, cdb.realmFrom = realm, "hermandad"
+end
+
+-- /oro reino borrar (on) o /oro reino <nombre> (no on) antes de cargar el nombre de tu hermandad: se apunta para
+-- cuando cargue, detrás de lo que ya esperaba.
+local function addPending(realm, on)
+  if not candidate(realm) then return end
+  pendingReject = pendingReject or {}
+  pendingReject[#pendingReject + 1] = {realm = realm, on = on}
+end
+
+-- En cuanto se sabe tu hermandad, la cuenta apunta lo que quedó pendiente, por orden (de lo que recuerda para tu
+-- hermandad, borrar solo olvida el reino que borraste).
+local function applyPendingReject(db, faction, guild)
+  local list = pendingReject
+  if not (list and db and faction and guild) then return end
+  pendingReject = nil
+  for _, pending in ipairs(list) do
+    if pending.on then
+      local byGuild = type(db.agreedRealms) == "table" and db.agreedRealms[faction] or nil
+      if type(byGuild) == "table" and byGuild[guild] == pending.realm then forgetGuild(db, faction, guild) end
+    end
+    setRejected(db, faction, guild, pending.realm, pending.on)
+  end
+end
+
+-- El reino que usa el addon, de dónde sale, si es de este personaje (own; ver arriba: con "hermandad", si lo oyó él) y
+-- el suyo sin contar el de su hermandad (base: el que se apunta en realmPrev si pasa al de su hermandad).
+local function resolve()
   local db, cdb = stores()
   local faction = playerFaction()
-  local realm = liveRealm()
-  if realm then
-    if cdb and (cdb.realm ~= realm or cdb.realmFrom ~= "juego") then cdb.realm, cdb.realmFrom = realm, "juego" end
-    if db and faction then
-      if type(db.realms) ~= "table" then db.realms = {} end
-      if db.realms[faction] ~= realm then db.realms[faction] = realm end
+  local live = liveRealm()
+  -- Lo que da el juego se recuerda siempre para la cuenta, aunque mande otro.
+  if live and db and faction then
+    if type(db.realms) ~= "table" then db.realms = {} end
+    if db.realms[faction] ~= live then db.realms[faction] = live end
+  end
+  if pendingReject then applyPendingReject(db, faction, guildName()) end
+  if cdb and cdb.realmFrom == "manual" and isClean(cdb.realm) then return cdb.realm, "manual", true, cdb.realm end
+  local guild = guildName()
+  -- Uno de tu hermandad que olvidaste con /oro reino borrar (quizá con otro personaje de la cuenta): fuera, como con
+  -- borrar; lo de la hermandad guardado con él vuelve al tuyo (realmPrev, Guild.lua).
+  if cdb and cdb.realmFrom == "hermandad" and rejected(db, faction, guild, cdb.realm) then
+    cdb.realmPrev, cdb.realm, cdb.realmFrom = cdb.realm, nil, nil
+  end
+  -- El tuyo, como en la 0.6.0 (remember: lo que da el juego y lo sacado de tus datos se recuerda para el personaje).
+  local realm, source, own, remember
+  if live then
+    realm, source, own, remember = live, "juego", true, true
+  elseif cdb and isClean(cdb.realm) and cdb.realmFrom ~= "hermandad" then
+    realm = cdb.realm
+    if cdb.realmFrom == "datos" then
+      source = "datos"
+      own = (cdb.realm == cdb.realmOwn or cdb.realmOwn == true) and dataOwnOk(db, cdb, faction, guild, realm)
+    else
+      source, own = "guardado", true
     end
-    return realm, "juego"
+  else
+    local account = db and faction and type(db.realms) == "table" and db.realms[faction] or nil
+    if isClean(account) then
+      realm, source = account, "cuenta"
+    else
+      realm = realmFromData(faction) or realmFromGuild(db, guild)
+      if realm then
+        source, remember = "datos", true
+        -- Ya usaba el addon (sin la 0.6.0): el primero que se saca de tus datos es el que habría usado con la 0.6.0.
+        if cdb and cdb.realmOwn == true then cdb.realmOwn = realm end
+      else
+        realm, source = Data.FALLBACK_REALM, "fijo"
+      end
+    end
   end
-  if cdb and isClean(cdb.realm) then
-    local from = cdb.realmFrom
-    return cdb.realm, (from == "manual" or from == "datos") and from or "guardado"
+  -- Lo de la cuenta también es de este personaje si es el que ya usaba (y nada lo contradice) o el que tenía su
+  -- hermandad en la 0.5.x.
+  if not own and cdb and realm == cdb.realmOwn and dataOwnOk(db, cdb, faction, guild, realm) then own = true end
+  if not own and guild and realm == realmFromGuild(db, guild) then own = true end
+  -- El de tu hermandad que oyó este personaje antes de saberse cuál es su hermandad: la cuenta lo apunta en cuanto se sabe.
+  if guild and cdb and cdb.realmFrom == "hermandad" then rememberGuild(db, faction, guild, cdb.realm) end
+  -- El de tu hermandad manda, salvo que el tuyo sea de este personaje, cuente y no sea mayor; el de la cuenta sin
+  -- confirmar (splitAccount), solo sobre uno que no es de este personaje (que no se dice): con el suyo, lo dice y, si su
+  -- hermandad usa uno menor, se lo responden.
+  local agreed, confirmed = agreedRealm(db, cdb, faction, guild)
+  local follow = agreed ~= nil and not (own and candidate(realm) and realm <= agreed) and (confirmed or not own)
+  if follow and confirmed then
+    -- Se recuerda para este personaje (también el de la cuenta: pasa a ser suyo), con el que usaba antes.
+    if cdb and (cdb.realm ~= agreed or cdb.realmFrom ~= "hermandad") then
+      adopt(cdb, agreed, cdb.realmFrom == "hermandad" and cdb.realm or realm)
+    end
+  elseif remember and cdb and (cdb.realm ~= realm or cdb.realmFrom ~= source) then
+    -- Con el de la cuenta sin confirmar, el tuyo se recuerda igual (no hay uno de tu hermandad en el personaje).
+    cdb.realm, cdb.realmFrom = realm, source
   end
-  local account = db and faction and type(db.realms) == "table" and db.realms[faction] or nil
-  if isClean(account) then return account, "cuenta" end
-  realm = realmFromData(faction) or realmFromGuild(db)
-  if realm then
-    if cdb then cdb.realm, cdb.realmFrom = realm, "datos" end
-    return realm, "datos"
+  if follow then return agreed, "hermandad", confirmed, realm end
+  return realm, source, own == true, realm
+end
+
+-- El reino que usa el addon y de dónde sale (ver arriba). Siempre devuelve un reino válido.
+function Data.Realm()
+  local realm, source = resolve()
+  return realm, source
+end
+
+-- ¿Es un reino que ya conoces del juego o de tu hermandad (tal cual, con sus mayúsculas)?
+local function knownRealm(realm)
+  local db, cdb = stores()
+  if cdb and cdb.realmFrom == "juego" and cdb.realm == realm then return true end
+  for _, list in ipairs({db and db.realms or false, db and db.dataRealms or false, db and db.guildRealms or false,
+                         agreedValues(db)}) do
+    if type(list) == "table" then
+      for _, known in pairs(list) do if known == realm then return true end end
+    end
   end
-  return Data.FALLBACK_REALM, "fijo"
+  return false
+end
+
+-- ¿Se puede decir a la hermandad? Solo uno que cuenta y es de este personaje (o el de tu hermandad que oyó él); uno
+-- puesto con /oro reino solo si ya lo conoces del juego o de tu hermandad (así un error al escribirlo, con la forma
+-- buena, no se lleva a toda la hermandad a un mercado vacío) y tu cuenta no sabe que tu hermandad usa uno menor (no se
+-- lleva a nadie a uno que tu hermandad ya dejó).
+local function shareable(realm, source, own)
+  if not candidate(realm) then return false end
+  if source == "manual" then
+    if not knownRealm(realm) then return false end
+    local db, cdb = stores()
+    local agreed = agreedRealm(db, cdb, playerFaction(), guildName())
+    return not (agreed and agreed < realm)
+  end
+  return own == true
+end
+
+-- Lo que este addon dice a su hermandad (mensaje M1): el reino que usas si se puede decir, o nil (y de dónde sale el
+-- tuyo). Con nil, el addon pregunta a la hermandad.
+function Data.SharedRealm()
+  local realm, source, own = resolve()
+  if not shareable(realm, source, own) then return nil, source end
+  return realm, source
+end
+
+-- El reino que usaba este personaje antes de pasar al de su hermandad, o nil: Guild.lua se trae lo que la hermandad
+-- tenía guardado con él.
+function Data.PreviousRealm()
+  local _, cdb = stores()
+  local prev = cdb and cdb.realmPrev
+  return isClean(prev) and prev or nil
+end
+
+-- Un compañero dice a la hermandad que usa el reino realm (Guild.lua, mensaje M1). Devuelve:
+--   nil         no cuenta (Data.RealmCandidate) y no se hace nada;
+--   "mayor"     el tuyo se dice y es menor: tu hermandad tiene que pasar al tuyo (Guild.lua le responde);
+--   "igual"     es el tuyo (la cuenta lo apunta para tu hermandad; uno que no se decía, el de la cuenta o el de tus
+--               datos, pasa a ser de este personaje, y uno puesto a mano, a ser conocido: los dos se dicen ya);
+--   "adoptado"  pasas al suyo: se recuerda para este personaje ("hermandad") y para la cuenta (por facción y hermandad);
+--   "manual"    el tuyo lo pusiste con /oro reino y el suyo es menor (o el tuyo no cuenta): no cambia (la cuenta sí lo
+--               apunta, para tus otros personajes de esa hermandad y para cuando uses /oro reino borrar);
+--   "otro"      el tuyo lo pusiste con /oro reino, cuenta, no se dice (no lo conoces, o tu hermandad ya usa uno menor)
+--               y es menor que el suyo: puede ser el bueno (la 0.6.0 aconsejaba ponerlo a mano) o un error al
+--               escribirlo. Ni se apunta el suyo ni cambia nada;
+--   "olvidado"  lo olvidaste para tu hermandad con /oro reino borrar (rejectedRealms) y no es mayor que el tuyo si lo
+--               dices: ni se toma ni se apunta (Core lo avisa una vez: ese compañero sigue con él).
+-- Un reino tuyo que no se dice (el de la cuenta sin confirmar, el sacado de los datos de la cuenta, «Forever») no
+-- compite: pasas al suyo aunque sea mayor. La cuenta solo apunta el menor que ha oído en cada hermandad.
+function Data.HearRealm(realm)
+  if not candidate(realm) then return nil end
+  local db, cdb = stores()
+  local faction, guild = playerFaction(), guildName()
+  local mine, source, own, base = resolve()
+  local says = shareable(mine, source, own)
+  if says and mine < realm then return "mayor" end
+  if source == "manual" and candidate(mine) and mine < realm then return "otro" end
+  if rejected(db, faction, guild, realm) then return "olvidado" end
+  rememberGuild(db, faction, guild, realm)
+  if mine == realm then
+    if not says and source ~= "manual" then adopt(cdb, realm, base) end
+    return "igual"
+  end
+  if source == "manual" then return "manual" end
+  -- Lo que guardaba su hermandad con el que usaba antes le sigue: el suyo (base) si usaba el de la cuenta sin confirmar.
+  adopt(cdb, realm, (source == "hermandad" and not own) and base or mine)
+  return resolve() == realm and "adoptado" or nil
 end
 
 -- Un reino ya conocido que solo cambia en mayúsculas y minúsculas, con su grafía de verdad (o nil). El mercado y su
 -- etiqueta en los precios compartidos distinguen mayúsculas: «camwow…» y «CAMWOW…» serían dos mercados. Solo cuentan
 -- grafías que dio el juego: las que recuerda la cuenta y este personaje, las de las hermandades de la 0.5.x
--- (guildRealms) y las de tus precios de antes de esta versión (dataRealms), más la de reserva. Nunca las claves que se
--- crearon con un /oro reino: si no, un reino mal escrito en minúsculas «corregiría» después al que se escribe bien.
+-- (guildRealms), las de tus precios de antes de esta versión (dataRealms) y las que usa tu hermandad (agreedRealms), más
+-- la de reserva. Nunca las claves que se crearon con un /oro reino: si no, un reino mal escrito en minúsculas
+-- «corregiría» después al que se escribe bien.
 local function knownSpelling(clean)
   local Guild = ns.Guild
   local fold = Guild and type(Guild.Fold) == "function" and Guild.Fold or string.lower
@@ -623,7 +1070,7 @@ local function knownSpelling(clean)
   end
   if cdb and cdb.realmFrom == "juego" and same(cdb.realm) then return cdb.realm end
   local best
-  for _, list in ipairs({db and db.dataRealms, db and db.guildRealms}) do
+  for _, list in ipairs({db and db.dataRealms or false, db and db.guildRealms or false, agreedValues(db)}) do
     if type(list) == "table" then
       for _, realm in pairs(list) do
         if same(realm) and (not best or realm < best) then best = realm end
@@ -637,12 +1084,35 @@ end
 
 -- /oro reino: name fija el reino de este personaje; false lo borra (vuelve a lo automático). Devuelve el reino limpio
 -- (nil si no vale) y si es uno ya conocido (con su grafía: «camwoweu4realm4pvp» pasa a ser «CAMWOWEU4Realm4PvP»). Si
--- se pega el mercado entero («Reino-Alliance»), se queda el reino. Si el juego da el reino, manda el del juego
--- (Data.Realm lo pisa).
+-- se pega el mercado entero («Reino-Alliance»), se queda el reino. Desde la 0.6.1 el puesto a mano manda sobre todo,
+-- también sobre el que da el juego y el de tu hermandad (con el juego dando el reino, /oro reino no deja ponerlo).
+-- Borrar con el de tu hermandad (0.6.1) lo olvida: el de este personaje y el que recuerda la cuenta para tu facción y tu
+-- hermandad, que además lo apunta como olvidado (rejectedRealms): aunque se lo diga un compañero, ningún personaje de
+-- tu cuenta en esa hermandad lo vuelve a tomar. Así se deshace uno que no era (falso, de otro mundo): el addon acuerda
+-- otro con los que estén conectados. Entonces devuelve "hermandad" y el que olvida. Si estás en una hermandad cuyo nombre
+-- aún no ha cargado (al entrar tarda unos segundos), la cuenta lo apunta en cuanto carga (pendingReject, en esta
+-- sesión); sin hermandad, solo se borra el de este personaje (devuelve true, como con los demás). Ponerlo a mano (name)
+-- deja de tenerlo por olvidado: después, /oro reino borrar vuelve a seguir a tu hermandad también con él.
 function Data.SetRealm(name)
-  local _, cdb = stores()
+  local db, cdb = stores()
   if not cdb then return nil end
-  if name == false then cdb.realm, cdb.realmFrom = nil, nil; return true end
+  local faction, guild = playerFaction(), guildName()
+  if pendingReject then applyPendingReject(db, faction, guild) end
+  local later = not guild and guildLoading()
+  if name == false then
+    local old, source = resolve()
+    cdb.realm, cdb.realmFrom = nil, nil
+    if source ~= "hermandad" then return true end
+    if later then
+      addPending(old, true)
+    elseif not guild then
+      return true
+    else
+      forgetGuild(db, faction, guild)
+      setRejected(db, faction, guild, old, true)
+    end
+    return "hermandad", old
+  end
   if type(readable(name)) ~= "string" then return nil end
   local base, word = name:match("^(.-)%-%s*(%a+)%s*$")
   if base and FACTION_WORDS[word:lower()] and base:find("[^%s%-]") then name = base end
@@ -651,6 +1121,11 @@ function Data.SetRealm(name)
   local known = knownSpelling(clean)
   clean = known or clean
   cdb.realm, cdb.realmFrom = clean, "manual"
+  if later then
+    addPending(clean, false)
+  else
+    setRejected(db, faction, guild, clean, false)
+  end
   return clean, known ~= nil
 end
 

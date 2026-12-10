@@ -1,5 +1,9 @@
 # Cambios de Oro de Hermandad
 
+## 0.6.1 (2026-12-10)
+
+- **Reino de la hermandad:** los addons de una hermandad se ponen de acuerdo solos en el reino del mercado (el menor de los que usan sus miembros), así que una hermandad que había quedado partida en dos mercados vuelve a compartir precios en uno; quien cambia lo ve una vez en el chat, tus otros personajes de esa hermandad lo usan enseguida, lo guardado con el reino de antes se queda, un reino puesto a mano con `/oro reino` no cambia y `/oro reino borrar` olvida uno que no era el bueno (y ya no lo toma de los compañeros). Los compañeros que sigan con la 0.6.0 tienen que actualizar: con otro mercado, sus precios ya no llegan.
+
 ## 0.6.0 (2026-11-22)
 
 - **Escáner propio de la subasta:** el addon escanea la subasta entera él mismo, con la hora de cada escaneo, en unos segundos y sin trabar el juego. Auctionator ya es opcional (si lo tienes, se siguen leyendo sus precios y su historial).

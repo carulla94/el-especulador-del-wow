@@ -90,7 +90,7 @@ Stub.fire("PLAYER_LOGIN")
 Stub.fire("PLAYER_ENTERING_WORLD", true, false)
 Stub.runTimers(30)
 
-test("TOC: versión de Core, «local version = \"0.6.0\"» en History.lua, OroHermandadHist guardado y los archivos en su sitio", function()
+test("TOC: versión de Core, «local version = \"0.6.1\"» en History.lua, OroHermandadHist guardado y los archivos en su sitio", function()
   local files, sv, versionLine = {}, nil, nil
   for line in io.lines(DIR .. "OroHermandad.toc") do
     if line:match("%.lua$") then files[#files + 1] = line end
@@ -102,7 +102,7 @@ test("TOC: versión de Core, «local version = \"0.6.0\"» en History.lua, OroHe
   eq(versionLine, ns.Core.VERSION, "la versión del TOC es la de Core.VERSION")
   -- Contrato C9: la línea literal que comprueba el flujo de publicación (la de Core y el TOC las sube la parte B).
   local f = assert(io.open(DIR .. "History.lua", "rb")); local src = f:read("*a"); f:close()
-  assert(src:find('\nlocal version = "0.6.0"\n', 1, true), 'History.lua: local version = "0.6.0" en su propia línea')
+  assert(src:find('\nlocal version = "0.6.1"\n', 1, true), 'History.lua: local version = "0.6.1" en su propia línea')
   eq(pos["Scanner.lua"], pos["Relay.lua"] + 1, "Scanner después de Relay")
   eq(sv, "OroHermandadDB, OroHermandadHist", "SavedVariables de la cuenta")
   eq(pos["Spec.lua"], pos["Items.lua"] + 1, "Spec después de Items")
@@ -114,7 +114,7 @@ end)
 test("Al cargar: poda, salta lo corrupto y deja solo mercados y objetos válidos", function()
   local h = OroHermandadHist
   eq(h.schema, 2); eq(h.addon, ns.Core.VERSION, "la versión que pasa Core")
-  eq(freshHistory(ns).Load(nil, {db = {}, market = function() return KEY end}).addon, "0.6.0", "sin versión de Core: 0.6.0")
+  eq(freshHistory(ns).Load(nil, {db = {}, market = function() return KEY end}).addon, "0.6.1", "sin versión de Core: 0.6.1")
   local keys = {}
   for k in pairs(h.markets) do keys[#keys + 1] = tostring(k) end
   eq(table.concat(keys, ","), KEY, "solo el mercado válido")

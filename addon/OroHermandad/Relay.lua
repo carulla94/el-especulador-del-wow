@@ -449,6 +449,7 @@ local broadcastTimer = false
 local queuedSent = nil        -- hora del escaneo que esta sesión ya puso en cola en directo (relay.sent, al salir entero)
 local askPending = false      -- hay que pedir a toda la hermandad (hasta que la petición sale de verdad)
 local askQueued, askPolling = false, false -- esa petición ya está en la cola / hay un temporizador mirando si se puede
+local askQueuedFor = nil      -- su mercado (Relay.MarketChanged)
 local followAsk, followTarget = false, {} -- peticiones de lo que faltaba, ya programadas (toda la hermandad / código)
 local cache = {key = nil, items = {}, dirty = {}, queue = {}}
 local working = false
@@ -1202,14 +1203,14 @@ local function sendAsk()
     broadcastWin = {id = id, untilAt = clock() + WINDOW}
     if token == askToken and askQueued then
       askQueued, askPending = false, false
-      db.lastAsk = unixNow() or t
+      db.lastAsk, db.lastAskFor = unixNow() or t, key
     end
   end)
   if not queued then
     askPending = false
     return false
   end
-  askQueued = true
+  askQueued, askQueuedFor = true, key
   after(TTL.ask + 5, function()
     if token == askToken and askQueued then
       askQueued = false -- caducó en la cola sin salir
@@ -1232,15 +1233,18 @@ armAsk = function()
 end
 
 -- Petición a toda la hermandad: devuelve "sent" (en cola o esperando a poder salir), "recent" (salió hace menos de
--- 10 min, en esta cuenta), "off" (este PC no sube precios o el historial está apagado), "notready" (sin hermandad o
--- mercado) o "busy" (cola llena).
+-- 10 min, en esta cuenta, para este mercado: lastAskFor; una para otro mercado no cuenta, tampoco tras un /reload, y
+-- una de antes de la 0.6.1, sin mercado apuntado, sí), "off" (este PC no sube precios o el historial está apagado),
+-- "notready" (sin hermandad o mercado) o "busy" (cola llena).
 function Relay.Ask()
   if not db or not cdb or not History.Hist() or not Relay.UploaderMode() then return "off" end
   local key = marketNow()
   local t = unixNow()
   if not (salt() and key and t) then return "notready" end
   if askPending then return "sent" end
-  if db.lastAsk and t >= db.lastAsk and t - db.lastAsk < ASK_COOLDOWN then return "recent" end
+  if db.lastAsk and t >= db.lastAsk and t - db.lastAsk < ASK_COOLDOWN and (db.lastAskFor == nil or db.lastAskFor == key) then
+    return "recent"
+  end
   askPending = true
   armAsk()
   return askPending and "sent" or "busy"
@@ -1354,6 +1358,10 @@ local function sanitizeDB(saved)
   if r.subidor ~= "on" and r.subidor ~= "off" and r.subidor ~= "auto" then r.subidor = "auto" end
   if type(r.share) ~= "boolean" then r.share = true end
   if not isInt(r.lastAsk, 1, TIME_MAX) then r.lastAsk = nil end
+  -- El mercado de esa petición («Reino-Facción», 0.6.1): sin la hora, o si no es una clave limpia, fuera.
+  if r.lastAsk == nil or type(r.lastAskFor) ~= "string" or #r.lastAskFor > 80 or r.lastAskFor:find("[|%c]") then
+    r.lastAskFor = nil
+  end
   return r
 end
 
@@ -1376,8 +1384,8 @@ local function sanitizeCDB(saved, t)
   return r
 end
 
--- En ADDON_LOADED, después de History.Load: ajustes de la cuenta (OroHermandadDB.relay: subidor, share, lastAsk) y
--- del personaje (OroHermandadCharDB.relay: seq, lastSent, sent y el buzón out de 72 h).
+-- En ADDON_LOADED, después de History.Load: ajustes de la cuenta (OroHermandadDB.relay: subidor, share, lastAsk y
+-- lastAskFor) y del personaje (OroHermandadCharDB.relay: seq, lastSent, sent y el buzón out de 72 h).
 function Relay.Init(accountDB, charDB)
   loadedAt = loadedAt or pcNow()
   accountDB.relay = sanitizeDB(accountDB.relay)
@@ -1401,6 +1409,21 @@ function Relay.Login()
     if key and History.Hist() then recordSelf(key) end
     if Relay.UploaderMode() then Relay.Ask() end
     maybeBroadcast()
+  end)
+end
+
+-- Core: el mercado cambió a media sesión (/oro reino, o pasas al reino de tu hermandad: Data.Realm). Tu código se
+-- apunta en el nuevo y, en el PC que sube precios, se pide otra vez a la hermandad lo que se perdió, ya con la etiqueta
+-- del nuevo: la petición de al entrar era para el de antes (si aún esperaba en la cola, se olvida: sale igual, pero ya
+-- no cuenta) y sus 10 min de espera no valen para el nuevo. Antes de Relay.Login no hace falta: allí se pide con el
+-- mercado de ese momento.
+function Relay.MarketChanged()
+  protect("mercado", function()
+    if not db or not loggedIn then return end
+    local key = History.CurrentMarket()
+    if key and History.Hist() then recordSelf(key) end
+    if askQueued and askQueuedFor ~= key then askToken, askQueued, askPending = askToken + 1, false, false end
+    if Relay.UploaderMode() then Relay.Ask() end
   end)
 end
 
