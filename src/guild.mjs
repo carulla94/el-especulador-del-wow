@@ -83,10 +83,13 @@ export const LIMITS = Object.freeze({
   // Freshness: who uploaded or was seen in the last 14 days.
   freshDays: 14,
   // Folding the other names of a faction's market into its canonical one (see GuildStore.settle): each run moves the
-  // whole items that fit in 5000 rows, and only within half the daily budget, so the uploads keep the other half (only
-  // an item bigger than a whole run by itself moves alone past that). A big history takes weeks to move (with the
-  // default budget some 5000 rows of history a day, each billed with its index entries); meanwhile the reads take the
-  // rows still under the old names.
+  // whole items that fit in 5000 rows and in what is left of half the day's budget (every row written today counts), so
+  // the uploads keep the other half. So that every fold ends, the first item of a run may go past that: one
+  // bigger than 5000 rows if it fits what is left of the half, and one bigger than the whole half whatever it costs, but
+  // only in the first request of a UTC day (before anything else is written that day); on such a day the uploads keep
+  // only what that item leaves of the budget (GuildStore.foldRun). A big history takes weeks to move (with the default
+  // budget some 5000 rows of history a day, each billed with its index entries); meanwhile the reads take the rows still
+  // under the old names.
   foldShare: 0.5, foldRowsPerRun: 5000
 });
 /** Slots at or above this number are relayed guild mates; member ids never reach it. */
@@ -786,7 +789,11 @@ export class GuildStore {
   // written (updated_at, uploaded_by, name_by), and so what a purge takes of it (while the fold is pending the two copies
   // are still apart and a purge takes only the purged member's); the scans and last of a relayed mate's day; the item
   // name, category, vendor price, deposit and cut chosen between two names (GuildStore.foldItem, finishFold); which
-  // extras the item cap keeps (the canonical market's first); and, until an item moves, its days held under two names
+  // extras the item cap keeps (the canonical market's first); where a purge made before the faction had a canonical
+  // market saw a relayed mate (it went name by name: a sighting went from a name left without rows of the mate though
+  // another name still had some, while under one name it stays with the first day and newest sighting of rows the purge
+  // took), so after the fold that mate's sighting may be older and the freshness counts (observers, aportan) may leave
+  // it out until it is seen again; and, until an item moves, its days held under two names
   // (aggRows shows the one of more persons), its name and shared vendor price (the canonical market's row) and the
   // newest-400 trim of its points.
   /** {canonical: faction -> market, records: name -> fold record, pending: name -> record still moving, settled}, read
@@ -864,18 +871,28 @@ export class GuildStore {
 
   /** One bounded run of the pending folds, in one transaction: whole items move from the old names (in plain string
    * order) into their canonical market (foldItem), and a name without rows left gets its small tables merged and its
-   * record finished (finishFold). The run's room is `cap` rows, or what is left of LIMITS.foldShare of the day's budget
-   * if that is less, and an item moves only if its rows fit what is left of the room (foldCost), so the uploads always
-   * keep the rest of the day. An item that alone costs more than a whole run (a long history seen by many) moves alone,
-   * in a run that has all of `cap`; that is the only way past the room. A big history moves over days or weeks (README),
-   * and meanwhile the reads take the rows still under the old names (itemRows, aggRows...). Once the next item does not
-   * fit an empty run, it waits for the next UTC day (what is left of the share only shrinks), without reading anything
-   * more that day. The rows still under an old name are the cursor: a run that fails changes nothing and a repeated run
-   * moves nothing twice. Returns {items, finished} (the names finished now), or null when nothing is pending. */
+   * record finished (finishFold). The share is what is left of LIMITS.foldShare of the day's budget (every row written
+   * today counts, the uploads' too); the run's room is `cap` rows, or the share if that is less, and an item moves only
+   * if its rows (foldCost) fit what is left of the room. So that every fold ends, the first item of a run has two ways
+   * past the room (items that still fit may follow it in the same run):
+   * - an item bigger than `cap` (a long history seen by many) moves if it fits the share;
+   * - an item bigger than the whole share moves whatever it costs if nothing has been written yet that UTC day
+   *   (writesToday 0: the day's first request, before anything else), so one such item at most a day.
+   * The fold thus writes at most its share of a day (give or take the few rows, not counted ahead, that end a name and
+   * clear the market's caches) and the uploads keep the rest, except on a day whose first request moves an item bigger
+   * than the share: that day the uploads keep what is left of the budget after it, possibly nothing. With the default
+   * budget (its half is 20000 rows) that takes an item with some 5000 rows (the days, points and vendor prices of
+   * everyone who saw it); with GUILD_WRITE_ROWS_PER_DAY at its minimum (1000), some 100. A big history moves over days
+   * or weeks (README), and meanwhile the reads take the rows still under the old names (itemRows, aggRows...). Once
+   * the next item does not move in an empty run, it waits for the next UTC day (the share only shrinks, and the day
+   * already has writes), without reading anything more that day. The rows still under an old name are the cursor: a run
+   * that fails changes nothing and a repeated run moves nothing twice. Returns {items, finished} (the names finished
+   * now), or null when nothing is pending. */
   foldRun(nowSec, {budget = Infinity, cap = LIMITS.foldRowsPerRun} = {}) {
     const state = this.foldState(), day = utcDay(nowSec);
     if (!state.pending.size) return null;
-    const room = this.foldIdle === day ? 0 : Math.min(cap, Math.floor(budget * LIMITS.foldShare) - this.writesToday(nowSec));
+    if (this.foldIdle === day) return {items: 0, finished: []};
+    const written = this.writesToday(nowSec), share = Math.floor(budget * LIMITS.foldShare) - written, room = Math.min(cap, share);
     if (!(room > 0)) return {items: 0, finished: []};
     const start = this.unsaved;
     let idle = false;
@@ -890,7 +907,8 @@ export class GuildStore {
             if (id === null) { this.finishFold(record, nowSec); out.finished.push(record.from); break; }
             // Every item leaves the old name entirely; one that came back would never end the run.
             if (seen.has(id)) throw new Error(`fold ${record.from}: item ${id} did not move`);
-            if (this.unsaved - start + this.foldCost(record.from, id, slots) > room && !(out.items === 0 && room >= cap)) { full = true; break; }
+            const cost = this.foldCost(record.from, id, slots);
+            if (this.unsaved - start + cost > room && !(out.items === 0 && (cost <= share || written === 0))) { full = true; break; }
             seen.add(id);
             this.foldItem(record, id, slots, persons);
             touched.add(record.to);

@@ -386,6 +386,115 @@ test("a fold run never writes past its room: it stops before an item that does n
   assert.ok(big.every(run => run.items === 1));
 });
 
+/** Two items bigger than half of a budget of 1000 rows (as billed), uploaded under `name` before the uploads of BEFORE
+ * (so the name each member uploaded to last is BEFORE's): 700100 seen by members 1 to 3 (30 days and 100 points each,
+ * some 1350 rows: more than the whole budget) and 700200 by members 1 and 2 (30 days and 60 points each, some 750). */
+const BIG_ITEMS = [700100, 700200];
+const hourly = n => Array.from({length: n}, (_, h) => h);
+const bigUploads = name => [1, 2, 3].map(member => ({t: at(T0 - 3, 8, member), member, body: legacy(name, {items: [
+  {id: 700100, cat: "otro", days: days(50 + member, T0 - 32, T0 - 3), points: points(60 + member, T0 - 7, hourly(100))},
+  ...(member < 3 ? [{id: 700200, cat: "otro", days: days(70 + member, T0 - 32, T0 - 3), points: points(80 + member, T0 - 6, hourly(60))}] : [])]})}));
+
+test("a fold run passes its room only with its first item: within what is left of the half, or as a day's first write", async t => {
+  const A = sqliteContext({billed: true});
+  t.after(() => A.db.close());
+  const old = room(A, {Market: Old.GuildMarket});
+  seed(A.db, 3);
+  // The canonical market (Realm4) holds one small item; «Forever» the two big ones.
+  const steps = [...bigUploads(FV), {t: at(T0 - 3, 11), member: 2, body: legacy(R4, {items: [{id: 2589, days: days(25, T0 - 4, T0 - 3)}]})}];
+  for (const step of steps) assert.equal((await old.at(step.t).sync(step.member, step.body)).status, 200);
+  const r = room(A).at(at(T0 - 1, 12)), store = r.market.store;
+  r.market.fold = () => {};
+  store.transaction(() => store.settle(r.nowSec));
+  const slots = JSON.stringify(store.foldSlots(FV)), [first, second] = BIG_ITEMS.map(id => store.foldCost(FV, id, slots));
+  assert.ok(first > 1000 && second > 500 && second < 1000, `${first} and ${second} rows`);
+  // One run on day d, at noon, with `written` rows already written that UTC day (0: none, not even the day's counter),
+  // a budget whose half is `half` and runs of `cap` rows.
+  const run = (d, written, half, cap = G.LIMITS.foldRowsPerRun) => {
+    const nowSec = at(d, 12);
+    if (written) A.db.prepare("INSERT OR REPLACE INTO guild_write_budget(day,written) VALUES (?,?)").run(Math.floor(nowSec / DAY), written);
+    store.unsaved = 0;
+    const result = store.foldRun(nowSec, {budget: 2 * half, cap});
+    return {items: result.items, rows: store.unsaved, next: store.nextFoldItem(FV)};
+  };
+  // Bigger than a run (300 rows) but within what is left of the half: it moves alone, at any hour.
+  const moved = run(T0, 100, first + 200, 300);
+  assert.deepEqual([moved.items, moved.next], [1, 700200], "the first item passes the cap");
+  assert.ok(moved.rows > 300 && moved.rows <= first, `${moved.rows} rows`);
+  // Bigger than what is left of the half: it waits, even with a whole run of room (the previous code moved it past the
+  // half), and that day nothing more is read.
+  assert.deepEqual(run(T0 + 1, 200, second + 100, 300), {items: 0, rows: 0, next: 700200}, "it never passes what is left of the half");
+  const queries = r.queries.length;
+  assert.deepEqual(store.foldRun(at(T0 + 1, 13), {budget: 2 * (second + 100), cap: 300}), {items: 0, finished: []});
+  assert.equal(r.queries.length, queries, "idle until the next UTC day: nothing is read");
+  // Bigger than the whole half (a budget under 10000 rows: its half is less than a run): only as the first write of a
+  // UTC day, alone and whatever it costs (the previous code never moved it, so the fold never ended).
+  assert.deepEqual(run(T0 + 2, 1, 500), {items: 0, rows: 0, next: 700200}, "not once the day has a write");
+  const last = run(T0 + 3, 0, 500);
+  assert.deepEqual([last.items, last.next], [1, null]);
+  assert.ok(last.rows > 500, `${last.rows} rows: the item, past the half`);
+  assert.equal(store.foldState().pending.size, 0, "the run that moves the last item finishes the name");
+});
+
+test("with a small daily budget an item bigger than the fold's half moves alone in a day's first request, so the fold always ends", async t => {
+  const A = sqliteContext({billed: true}), B = sqliteContext({billed: true});
+  t.after(() => { A.db.close(); B.db.close(); });
+  const old = room(A, {Market: Old.GuildMarket}), oracle = room(B);
+  seed(A.db, 3); seed(B.db, 3);
+  for (const step of [...bigUploads(R6), ...BEFORE]) {
+    assert.equal((await old.at(step.t).sync(step.member, step.body)).status, 200);
+    assert.equal((await oracle.at(step.t).sync(step.member, step.relabelled ?? relabel(step.body))).status, 200);
+  }
+  const budget = 1000, half = budget * G.LIMITS.foldShare, r = room(A, {env: {GUILD_WRITE_ROWS_PER_DAY: String(budget)}});
+  const counter = () => A.db.prepare("SELECT written FROM guild_write_budget WHERE day=?").get(Math.floor(r.nowSec / DAY))?.written ?? 0;
+  const left = () => A.db.prepare("SELECT count(*) AS n FROM guild_items WHERE market IN (?,?)").get(R6, FV).n;
+  const moved = () => BIG_ITEMS.filter(id => A.db.prepare("SELECT 1 FROM guild_items WHERE market=? AND item_id=?").get(R4, id));
+  // A day's requests: the first one at 00:00 UTC, two more and, at noon, an upload to the canonical market.
+  const log = [];
+  for (let d = 0; d < 12 && left() > 0; d++) {
+    const day = {d, requests: []};
+    log.push(day);
+    for (const hour of [1, 3, 12, 20]) {
+      r.at(at(T0 - 1 + d, hour));
+      const items = left(), before = counter(), big = moved();
+      let refused = false;
+      if (hour === 12) {
+        const body = relay(market(R4, {ids: [2589], self: {...BEA, items: [{id: 2589, days: days(26 + d, T0 - 1 + d, T0 - 1 + d)}]}}));
+        const answer = await r.sync(2, body);
+        refused = answer.status === 429;
+        if (!refused) {
+          assert.equal(answer.status, 200, `day ${d}: ${JSON.stringify(answer.body)}`);
+          assert.equal((await oracle.at(r.nowSec).sync(2, body)).status, 200);
+        }
+      } else await r.me();
+      day.requests.push({hour, items: items - left(), after: counter(), rows: counter() - before, big: moved().filter(id => !big.includes(id)), refused});
+    }
+  }
+  assert.equal(left(), 0, `the fold ended within ${log.length} days`);
+  assert.ok((await r.me()).body.folds.every(f => f.finishedAt !== null));
+  // Each big item moved alone, as the first request of its day, and nothing else of the fold moved that day.
+  const bigDays = log.filter(day => day.requests.some(request => request.big.length));
+  assert.deepEqual(bigDays.map(day => day.requests.map(request => request.big)), [[[700100], [], [], []], [[700200], [], [], []]]);
+  for (const day of bigDays) {
+    assert.ok(day.requests[0].rows > half + 1 && day.requests[0].items === 1, JSON.stringify(day));
+    assert.ok(day.requests.slice(1).every(request => request.items === 0), `day ${day.d}: alone`);
+  }
+  // That day the uploads keep what the item leaves: nothing after 700100 (more than the budget), the rest after 700200.
+  assert.deepEqual(bigDays.map(day => day.requests[2].refused), [true, false]);
+  // Every other day the fold kept to its half: a request that moved items left the day's counter at most at the half,
+  // give or take the rows that close a name and clear the caches, and every upload was stored.
+  for (const day of log.filter(day => !bigDays.includes(day))) {
+    for (const request of day.requests) {
+      assert.equal(request.refused, false, `day ${day.d}: the upload has its half`);
+      if (request.items && request.hour !== 12) assert.ok(request.after <= half + 40, `day ${day.d}: ${request.after} rows`);
+    }
+  }
+  // And it reads as if every upload had come under the canonical name.
+  for (const x of [r, oracle]) x.at(at(T0 + 12, 18));
+  const mixed = await reads(r), canonical = await reads(oracle);
+  for (const key of Object.keys(canonical)) assert.deepEqual(mixed[key], canonical[key], key);
+});
+
 test("the fold is idempotent: opening the database again, more requests or a failed run change nothing twice", async t => {
   const {A, r} = await scenario(t, {after: []});
   const done = dump(A.db, {skip: ["guild_rate_limits", "guild_write_budget", "guild_summary_cache", "guild_timing_cache"]});
