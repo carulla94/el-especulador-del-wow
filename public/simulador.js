@@ -8,8 +8,9 @@
  * The pasted texts and item names only reach the DOM through textContent. Every /sim/ file is fetched with the engine
  * version as its query, so the browser may keep it.
  *
- * What the page sims is the character as read with the changes tried on it: other pieces («Cambiar», in step 1) and
- * other talents (from step 4). Steps 2, 3 and 4 sim it, and step 2 also sims the character as read, to compare. */
+ * What the page sims is the character as read with the changes tried on it: other pieces («Cambiar» in step 1, «Probar»
+ * in the results) and other talents (from step 4). «Todo de una vez» and steps 2, 3 and 4 sim it, and step 2 also sims
+ * the character as read, to compare. */
 import * as S from "/simulador-core.js";
 
 const $ = selector => document.querySelector(selector);
@@ -31,6 +32,14 @@ const GAME_SCREEN = {dps: 500, tps: 500, tmi: 1000}, GAME_CONFIRM = {dps: 3000, 
 // threat, looking for threat its TMI may rise at most 5 %. Without it, aguante dropped Shield Slam: less threat, so less
 // rage spent, so more Shield Block.
 const TANK_GUARD = {tmi: {metric: "tps", sign: 1, slack: 0.03}, tps: {metric: "tmi", sign: -1, slack: 0.05}};
+// «Las piezas que más te suben»: how many of the pieces that gain most alone, in the first round of a search over the
+// whole game, are confirmed with more fights.
+const UPGRADES = 10;
+// «Simúlame todo» (S.searchAll): how many times it may go through the gear and the talents, and each search's share of
+// its bar: the first gear search (the long one), the talents, then the gear and the talents again if the talents changed.
+const ALL_CYCLES = 2, ALL_WEIGHTS = [5, 1, 3, 1];
+// What a search stopped with «Parar» fails with.
+const STOPPED = "parado";
 // The names of WoWSims' builds (public/sim/talentos.json) in Spanish; any other keeps its own.
 const BUILD_NAMES = {"Fury": "Furia", "Fury Dragonkin/Giant": "Furia contra dragonantes y gigantes", "Arms": "Armas", "Fury 2H": "Furia a dos manos",
   "Offensive": "Ofensiva", "Balanced": "Equilibrada", "Bear": "Oso", "Cat": "Gato", "Hybrid": "Híbrida", "Arcane": "Arcano",
@@ -49,18 +58,20 @@ const signed0 = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 0, signDi
 const signed1 = new Intl.NumberFormat("es-ES", {minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero"});
 const percent1 = new Intl.NumberFormat("es-ES", {style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: "exceptZero"});
 
-// How each goal (S.GOALS) is worded: the summary, the unit after a change, when nothing helps, and decimals.
+// How each goal (S.GOALS) is worded: the summary, the unit after a change, when nothing helps, what the best pieces do,
+// and decimals.
 const GOAL_WORDS = {
-  dps: {summary: (from, to) => `puedes pasar de ${from} a ${to} DPS`, unit: "DPS", none: "te sube el daño", digits: 0, measured: "el daño"},
-  tps: {summary: (from, to) => `puedes pasar de ${from} a ${to} de amenaza por segundo`, unit: "de amenaza", none: "te sube la amenaza", digits: 0,
-    measured: "la amenaza"},
-  tmi: {summary: (from, to) => `puedes bajar tu peligro (TMI) de ${from} a ${to}`, unit: "de TMI", none: "te hace aguantar más", digits: 1,
-    measured: "el aguante"},
+  dps: {summary: (from, to) => `puedes pasar de ${from} a ${to} DPS`, unit: "DPS", none: "te sube el daño", pieces: "te suben el daño", digits: 0,
+    measured: "el daño"},
+  tps: {summary: (from, to) => `puedes pasar de ${from} a ${to} de amenaza por segundo`, unit: "de amenaza", none: "te sube la amenaza",
+    pieces: "te suben la amenaza", digits: 0, measured: "la amenaza"},
+  tmi: {summary: (from, to) => `puedes bajar tu peligro (TMI) de ${from} a ${to}`, unit: "de TMI", none: "te hace aguantar más",
+    pieces: "te hacen aguantar", digits: 1, measured: "el aguante"},
 };
 
 const state = {version: null, data: null, variants: null, talents: null, names: {objetos: {}, talentos: {}, encantamientos: {}},
-  bases: new Map(), character: null, changes: {gear: null, talents: null}, spec: null, engine: null, busy: false, loading: null,
-  healing: 0, picking: null, results: new Map()};
+  bases: new Map(), character: null, changes: {gear: null, talents: null}, spec: null, engine: null, busy: false, stoppable: null,
+  loading: null, healing: 0, picking: null, results: new Map()};
 
 function remember(key, value) {
   try {
@@ -169,12 +180,16 @@ class Engine {
       entry.worker.postMessage({msg: "raidSimJson", id: entry.job.id, inputData: entry.job.input});
     }
   }
+  /** Drops what waits for a worker («Parar»); what a worker is already running finishes on its own. */
+  cancel(error) {
+    for (const job of this.queue.splice(0)) job.reject(error);
+  }
 }
 
 // Buttons that run something, or that change what is simmed, wait while a simulation runs (the class needs-idle).
 function setBusy(busy) {
   state.busy = busy;
-  for (const node of document.querySelectorAll("#read, #example, #run, #gear-run, #talents-run, .needs-idle")) node.disabled = busy;
+  for (const node of document.querySelectorAll("#read, #example, #run, #gear-run, #talents-run, #all-run, .needs-idle")) node.disabled = busy;
 }
 function progress(prefix, done, total, text) {
   const box = $(`#${prefix}-progress`);
@@ -183,6 +198,51 @@ function progress(prefix, done, total, text) {
   box.querySelector(".progress-bar span").style.width = `${value}%`;
   box.querySelector(".progress-bar").setAttribute("aria-valuenow", String(value));
   box.querySelector(".progress-text").textContent = text;
+}
+
+/** A search's share of a progress bar: what it starts from (stage 0), then one stage per round, each filled as its
+ * simulations finish (done). A search that stops before its last round leaves the rest to whoever draws the bar. */
+class Stages {
+  constructor(count) { Object.assign(this, {count, stage: 0, done: 0, total: 1}); }
+  /** From 0 to 1. */
+  get share() { return Math.min(1, (this.stage + Math.min(1, this.done / this.total)) / this.count); }
+  /** What a search's onPhase hears ({phase, round, count}): its first phase starts stage 0; "screen", a round, with
+   * `after` simulations expected to confirm it; "confirm" says how many those are. */
+  hear({phase, round, count}, after = 0) {
+    if (phase === "screen") [this.stage, this.done, this.total] = [round, 0, count + after];
+    else if (phase === "confirm") this.total = this.done + count;
+    else [this.stage, this.done, this.total] = [0, 0, count];
+  }
+}
+// What the searches are doing, for the text under their bar.
+const gearPhaseText = ({phase, round, count, upgrades = 0}) => phase === "worn" ? "simulando lo que llevas…"
+  : phase === "screen" ? `ronda ${round} (de ${GAME_ROUNDS} como mucho): probando ${count - 1} piezas, una a una…`
+  : `ronda ${round}: confirmando ${upgrades ? `la mejor combinación y las ${upgrades} mejores piezas` : count === 1 ? "la mejor" : "la mejor combinación"} con más combates…`;
+const talentPhaseText = ({phase, round, count}) => phase === "builds"
+  ? (count === 1 ? "probando tus talentos…" : `probando tus talentos y ${count - 1} configuraciones de WoWSims…`)
+  : phase === "screen" ? `ronda ${round} (de ${TALENT_ROUNDS} como mucho): probando un punto más o menos en ${count - 1} talentos…`
+  : `ronda ${round}: confirmando ${count === 1 ? "el mejor cambio" : `los ${count} mejores cambios`} con más combates…`;
+
+// «Probar…» buttons: each puts something on the character and says so while it is on. They are redrawn whenever the
+// changes move, so one that was undone or replaced offers itself again.
+const puts = new Set();
+function putButton(label, isOn, put, {onLabel = "Puesta", after = null} = {}) {
+  const button = el("button", {class: "button secondary small", type: "button"});
+  const entry = {button, refresh() {
+    const on = isOn();
+    button.textContent = on ? onLabel : label;
+    button.classList.toggle("needs-idle", !on);
+    button.disabled = on || state.busy;
+  }};
+  button.addEventListener("click", () => { put(); after?.(); });
+  puts.add(entry);
+  entry.refresh();
+  return button;
+}
+function refreshPuts() {
+  for (const entry of puts) {
+    if (entry.button.isConnected) entry.refresh(); else puts.delete(entry);
+  }
 }
 
 // Names in Spanish, as Wowhead gives them for WoW Forever (public/sim/nombres.json); WoWSims' English name otherwise.
@@ -244,16 +304,22 @@ function renderCharacter() {
   $("#character-warnings").replaceChildren(...character.warnings.map(text => el("li", {text})));
   const unsupported = $("#character-unsupported");
   unsupported.hidden = Boolean(spec.base);
-  unsupported.textContent = spec.base ? "" : `Los ${ROLE_PLURAL[spec.role] ?? spec.role} aún no se pueden simular aquí: de momento solo las ramas de daño y los tanques. Si tienes una segunda especialización de daño, actívala en el juego y vuelve a copiar el texto.`;
+  unsupported.textContent = spec.base ? "" : `Los ${ROLE_PLURAL[spec.role] ?? spec.role} aún no se pueden simular aquí: el motor de WoWSims todavía no simula la sanación, solo las ramas de daño y los tanques. Si tienes una segunda especialización de daño o de tanque, actívala en el juego y vuelve a copiar el texto.`;
   $("#gear").replaceChildren(...now.gear.map((worn, slot) => gearRow(worn, slot, Boolean(spec.base))));
   $("#gear-hint").hidden = !spec.base;
   const pieces = now.gear.filter((worn, slot) => !sameSpec(worn, character.gear[slot])).length;
   const tried = [pieces ? (pieces === 1 ? "una pieza" : `${pieces} piezas`) : "", state.changes.talents ? "otros talentos" : ""].filter(Boolean);
   $("#changes").hidden = !tried.length;
-  $("#changes-text").textContent = tried.length ? `Estás probando ${tried.join(" y ")}. Los pasos 2, 3 y 4 calculan con esto, y el paso 2 ` +
+  $("#changes-text").textContent = tried.length ? `Estás probando ${tried.join(" y ")}. Todo lo de abajo calcula con esto, y el paso 2 ` +
     "te dice además la diferencia con lo que llevas de verdad." : "";
-  for (const id of ["#step2", "#step3", "#step4"]) $(id).hidden = !spec.base;
+  for (const id of ["#all", "#step2", "#step3", "#step4"]) $(id).hidden = !spec.base;
   const tank = spec.role === "tanque";
+  $("#all-lead").textContent = tank
+    ? "El simulador busca a la vez los talentos y la combinación de piezas que más te hacen aguantar (o más amenaza, lo que elijas) sin perder " +
+      "mucho de lo otro, y te ordena las piezas de la que más te ayuda a la que menos. Tarda unos minutos, más en el móvil."
+    : "El simulador busca a la vez los talentos y la combinación de piezas que más daño te dan, y te ordena las piezas de la que más te " +
+      "sube el daño a la que menos. Tarda unos minutos, más en el móvil.";
+  $("#all-goal-label").hidden = !tank;
   $("#step2-text").textContent = tank ? "¿Cuánta amenaza haces y cuánto aguantas?" : "¿Cuánto daño haces?";
   $("#run").textContent = tank ? "Calcular mi amenaza y mi aguante" : "Calcular mi daño";
   $("#gear-lead-goal").textContent = tank ? "mejoran el aguante o la amenaza, lo que elijas" : "suben el daño";
@@ -263,6 +329,7 @@ function renderCharacter() {
   $("#talents-goal-label").hidden = !tank;
   if (state.picking !== null) renderPicker();
   setBusy(state.busy);
+  refreshPuts();
 }
 
 function gearRow(worn, slot, changeable) {
@@ -391,7 +458,7 @@ function renderSituations() {
     input.checked = saved ? saved.includes(situation.id) : true;
     return el("label", {class: "situation"}, input, el("span", {}, el("strong", {text: situation.name}), el("span", {text: situation.detail})));
   }));
-  for (const id of ["#gear-situation", "#talents-situation"]) {
+  for (const id of ["#all-situation", "#gear-situation", "#talents-situation"]) {
     $(id).replaceChildren(...S.SITUATIONS.map(situation => el("option", {value: situation.id, text: situation.name})));
   }
 }
@@ -638,22 +705,83 @@ async function runGear() {
 }
 
 /** A tried swap; within noise (± the baseline's margin) it reads as a tie. It shows how the goal's number moves: TMI goes
- * down when the swap is better. */
-function swapNode(swap, goal, baseValue, noise, {withSource = false} = {}) {
+ * down when the swap is better. rank numbers it in a list and put is its «Probar» button; for a tank, guardFrom is the
+ * guard of what is worn, to say how a confirmed swap moves the other half of tanking. */
+function swapNode(swap, goal, baseValue, noise, {withSource = false, rank = 0, put = null, guardFrom = null} = {}) {
   const gain = swap.gain;
   const change = S.GOALS[goal].better * gain;
   const words = GOAL_WORDS[goal];
   const tone = Math.abs(gain) <= noise ? "flat" : gain > 0 ? "up" : "down";
   const amount = `${(words.digits ? signed1 : signed0).format(change)} ${words.unit}${baseValue ? ` (${percent1.format(change / baseValue)})` : ""}`;
   const source = withSource && sourceText(swap.spec);
-  const what = el("div", {class: "swap-what"},
+  const guarded = guardFrom && swap.confirmed && swap.guard !== undefined ? (swap.guard - guardFrom) / guardFrom : 0;
+  const what = el("div", {class: "swap-what"}, rank ? el("span", {class: "rank", text: `${rank}.`}) : null,
     itemNode(swap.spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[swap.slot]}`}), source ? el("span", {class: "muted", text: ` · ${source}`}) : null, el("br"),
     el("span", {class: "muted"}, swap.replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
       swap.replaces ? itemNode(swap.replaces, "swap-item") : null,
       swap.lostEnchant ? el("span", {text: " (pierdes su encantamiento)"}) : null,
-      swap.confirmed ? null : el("span", {text: " · prueba rápida"})));
-  return el("li", {class: "swap"}, what, el("span", {class: `swap-gain ${tone}`, text: tone === "flat" ? "Igual (dentro del margen)" : amount}));
+      Math.abs(guarded) >= 0.005 ? el("span", {text: ` · ${GUARD_WORDS[goal].name} ${percent1.format(guarded)}`}) : null,
+      swap.confirmed ? null : el("span", {text: " · prueba rápida"})),
+    swap.twins?.length ? el("span", {class: "twins muted", text: `Da lo mismo que ${swap.twins.length === 1 ? "esta" : `estas ${swap.twins.length}`}: ` +
+      `${swap.twins.map(spec => itemName(state.data.items.get(spec.id) ?? {name: `Objeto ${spec.id}`})).join(", ")}.`}) : null);
+  const shown = el("span", {class: `swap-gain ${tone}`, text: tone === "flat" ? "Igual (dentro del margen)" : amount});
+  return el("li", {class: "swap"}, what, put ? el("div", {class: "swap-side"}, shown, put) : shown);
 }
+
+/** The gear with a piece a search found put on over what is being tried now: in its slot, with the enchant there when
+ * it fits. An off hand next to a two-hander goes with the main hand the search had, so the two never meet. */
+function wearing(swap) {
+  const gear = S.gearWith(current().gear, swap.slot, state.data.items.get(swap.spec.id), state.data);
+  // handType 4 is the engine's HandTypeTwoHand.
+  if (gear[15] && state.data.items.get(gear[14]?.id)?.handType === 4) gear[14] = swap.gear[14];
+  return gear;
+}
+
+/** «Las piezas que más te suben»: what each piece does alone instead of what is worn, each once, those confirmed with
+ * more fights (search.upgrades) numbered best first; the rest of the first round's tries that gain beyond twice the
+ * noise follow, folded, as a quick test reads them. «Probar» puts one on; with keep, step 3's results stay. */
+function upgradeList(search, goal, noise, {keep = false, ownTalents = false} = {}) {
+  const words = GOAL_WORDS[goal];
+  const sure = search.upgrades.filter(swap => swap.gain > noise);
+  const seen = new Set(search.upgrades.flatMap(swap => [swap.spec, ...swap.twins]).map(spec => spec.id));
+  // Those of a quick test that the sim cannot tell apart in a slot (the very same fights) go in one row too, as
+  // S.searchGear does with the ones it confirms.
+  const more = [];
+  for (const swap of search.options) {
+    if (!(swap.gain > 2 * noise) || seen.has(swap.spec.id)) continue;
+    seen.add(swap.spec.id);
+    const twin = more.find(other => other.slot === swap.slot && other.gain === swap.gain);
+    if (twin) twin.twins.push(swap.spec); else more.push({...swap, twins: []});
+  }
+  const guardFrom = TANK_GUARD[goal] ? search.worn.guard : null;
+  const row = (swap, rank) => swapNode(swap, goal, search.worn.value, swap.confirmed ? noise : 2 * noise, {withSource: true, rank, guardFrom,
+    put: putButton("Probar", () => current().gear[swap.slot]?.id === swap.spec.id, () => setChanges({gear: wearing(swap)}, {keepGear: keep}))});
+  const parts = [el("h3", {text: `Las piezas que más ${words.pieces}, de más a menos`})];
+  if (!sure.length && !more.length) {
+    parts.push(el("p", {class: "small-print muted", text: `Ninguna pieza de las que ha probado ${words.none} por sí sola.`}));
+    return parts;
+  }
+  parts.push(el("p", {class: "small-print muted", text: `Cada una sola, en lugar de la que llevas en ese hueco${ownTalents ? " y con tus talentos" : ""}: ` +
+    "juntas pueden sumar menos, por ejemplo si dos dan índice de golpe y te pasas del tope. «Probar» te la deja puesta para los pasos 2, 3 y 4."}));
+  if (sure.length) parts.push(el("ol", {class: "swap-list"}, ...sure.map((swap, index) => row(swap, index + 1))));
+  // Without numbers: a quick test does not rank them against the confirmed ones.
+  if (more.length) {
+    parts.push(el("details", {class: "more"}, el("summary", {text: `${sure.length ? "Más piezas" : "Piezas"} de una prueba rápida, menos precisa (${more.length})`}),
+      el("ul", {class: "swap-list"}, ...more.map(swap => row(swap, 0)))));
+  }
+  return parts;
+}
+
+/** The slots where some gear differs from what was worn before, each with what it replaces and where it comes from. */
+function changedNodes(gear, before) {
+  return gear.map((spec, slot) => ({slot, spec, replaces: before[slot]})).filter(({slot, spec}) => !sameSpec(spec, before[slot]))
+    .map(({slot, spec, replaces}) => el("li", {class: "swap"}, el("div", {class: "swap-what"},
+      itemNode(spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[slot]}`}),
+      sourceText(spec) ? el("span", {class: "muted", text: ` · ${sourceText(spec)}`}) : null, el("br"),
+      el("span", {class: "muted"}, replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
+        replaces ? itemNode(replaces, "swap-item") : null))));
+}
+const sameGear = (a, b) => a.every((spec, slot) => sameSpec(spec, b[slot]));
 
 /** baseline and together are the goal's {value, margin} (S.goalValue) with what is worn and with the best swaps. */
 function renderGear({situation, goal, baseline, ranked, best, together}) {
@@ -696,15 +824,16 @@ async function runGameGear() {
   try {
     // The bar: what is worn, then each round, each its share, filled as its simulations finish. The search may stop
     // before its last round: then the bar jumps to the end.
-    let text = "Preparando…", stage = 0, stageDone = 0, stageTotal = 1;
-    const step = () => progress("gear", stage + Math.min(1, stageDone / stageTotal), GAME_ROUNDS + 1, text);
+    const stages = new Stages(GAME_ROUNDS + 1);
+    let text = "Preparando…";
+    const step = () => progress("gear", stages.share, 1, text);
     step();
     await state.engine.start(status => { text = status; step(); });
     const base = await getBase(spec.base);
     const evaluate = async (gear, iterations, seed) => {
       // Each gear with the rotation it picks: a fury warrior given a two-hander, the two-hander's.
       const result = await simulate(requestFor(base, situation, {who: target({...character, gear}), iterations, seed}));
-      stageDone++;
+      stages.done++;
       step();
       if (result.error) throw new Error(result.error);
       const value = S.goalValue(result, goal) ?? {value: 0, margin: 0};
@@ -712,19 +841,11 @@ async function runGameGear() {
     };
     const search = await S.searchGear({character, data: state.data, evaluate, better: S.GOALS[goal].better, screen: GAME_SCREEN[goal],
       confirm: GAME_CONFIRM[goal], screenSeed: SEED, confirmSeed: CONFIRM_SEED, rounds: GAME_ROUNDS, guardSlack: guard?.slack ?? null,
-      candidates: S.gameCandidates(character, spec, state.data, {perSlot: GAME_PER_SLOT,
+      upgrades: UPGRADES, candidates: S.gameCandidates(character, spec, state.data, {perSlot: GAME_PER_SLOT,
         allowed: item => S.sourceGroups(item).some(group => groups.has(group))}),
-      onPhase: ({phase, round, count}) => {
-        if (phase === "worn") {
-          [stage, stageDone, stageTotal] = [0, 0, count];
-          text = "Simulando lo que llevas…";
-        } else if (phase === "screen") {
-          [stage, stageDone, stageTotal] = [round, 0, count + 2];
-          text = `Ronda ${round} (de ${GAME_ROUNDS} como mucho): probando ${count - 1} piezas, una a una…`;
-        } else {
-          stageTotal = stageDone + count;
-          text = `Ronda ${round}: confirmando ${count === 1 ? "la mejor" : "la mejor combinación"} con más combates…`;
-        }
+      onPhase: event => {
+        stages.hear(event, event.round === 1 ? 2 + UPGRADES : 2);
+        text = capital(gearPhaseText(event));
         step();
       }});
     renderGameGear({situation, goal, character, search});
@@ -744,48 +865,26 @@ function renderGameGear({situation, goal, character, search}) {
   const words = GOAL_WORDS[goal], better = S.GOALS[goal].better;
   const format = words.digits ? decimal1 : decimal0;
   const noise = words.digits ? Math.max(0.1, Math.round(search.worn.margin * 10) / 10) : Math.max(1, Math.round(search.worn.margin));
-  const changed = search.gear.map((spec, slot) => ({slot, spec, replaces: character.gear[slot]})).filter(({slot, spec}) => !sameSpec(spec, character.gear[slot]));
+  const changed = changedNodes(search.gear, character.gear);
   const gained = better * (search.value - search.worn.value);
   const guard = TANK_GUARD[goal];
   const parts = [];
   if (changed.length && gained > noise) {
     const change = search.worn.value ? ` (${percent1.format((search.value - search.worn.value) / search.worn.value)})` : "";
-    const apply = el("button", {class: "button secondary small needs-idle", type: "button", text: "Probar esta combinación en los pasos 2 y 4"});
-    apply.addEventListener("click", () => {
-      setChanges({gear: search.gear}, {keepGear: true});
-      apply.disabled = true;
-      apply.classList.remove("needs-idle");
-      apply.textContent = "Puesta: pulsa calcular en el paso 2";
-      $("#step2").scrollIntoView({behavior: "smooth", block: "start"});
-    });
+    const apply = putButton("Probar esta combinación en los pasos 2 y 4", () => sameGear(current().gear, search.gear),
+      () => setChanges({gear: search.gear}, {keepGear: true}),
+      {onLabel: "Puesta: pulsa calcular en el paso 2", after: () => $("#step2").scrollIntoView({behavior: "smooth", block: "start"})});
     const guardFormat = guard && (GUARD_WORDS[goal].digits ? decimal1 : decimal0);
     parts.push(el("div", {class: "gear-summary"},
       el("p", {text: `Para «${situation.name}» ${words.summary(format.format(search.worn.value), format.format(search.value))}${change} con esto:`}),
-      el("ul", {class: "swap-list"}, ...changed.map(({slot, spec, replaces}) => el("li", {class: "swap"}, el("div", {class: "swap-what"},
-        itemNode(spec, "swap-item"), el("span", {text: ` en ${S.SLOT_NAMES[slot]}`}),
-        sourceText(spec) ? el("span", {class: "muted", text: ` · ${sourceText(spec)}`}) : null, el("br"),
-        el("span", {class: "muted"}, replaces ? el("span", {text: "en vez de "}) : el("span", {text: "en el hueco vacío"}),
-          replaces ? itemNode(replaces, "swap-item") : null))))),
+      el("ul", {class: "swap-list"}, ...changed),
       guard ? el("p", {class: "small-print", text: GUARD_WORDS[goal].line(guardFormat.format(guard.sign * search.worn.guard), guardFormat.format(guard.sign * search.guard))}) : null,
       el("div", {class: "row"}, apply)));
   } else {
     parts.push(el("p", {class: "gear-summary none", text: `Para «${situation.name}» ninguna pieza de las que ha probado ${words.none}` +
       `${guard ? (goal === "tmi" ? " sin perder amenaza" : " sin subir tu peligro") : ""}: lo que llevas es lo mejor que ha encontrado.`}));
   }
-  // The options of each slot: what each piece does on its own against what is worn, the best three that gain beyond the
-  // noise of a quick test (twice the confirmed one's, as «¿Qué me pongo?» reads them).
-  const bySlot = new Map();
-  for (const swap of search.options) {
-    if (!(swap.gain > 2 * noise)) continue;
-    if (!bySlot.has(swap.slot)) bySlot.set(swap.slot, []);
-    if (bySlot.get(swap.slot).length < 3) bySlot.get(swap.slot).push(swap);
-  }
-  const slots = [...bySlot.keys()].sort((a, b) => a - b);
-  if (slots.length) {
-    parts.push(el("details", {class: "more"}, el("summary", {text: `Las mejores opciones de cada hueco (${slots.length === 1 ? "un hueco" : `${slots.length} huecos`})`}),
-      el("p", {class: "small-print muted", text: "Cada pieza sola, en lugar de lo que llevas, en una prueba rápida: juntas pueden sumar menos, por ejemplo si las dos dan índice de golpe y te pasas del tope."}),
-      el("ul", {class: "swap-list"}, ...slots.flatMap(slot => bySlot.get(slot).map(swap => swapNode(swap, goal, search.worn.value, noise * 2, {withSource: true}))))));
-  }
+  parts.push(...upgradeList(search, goal, noise, {keep: true}));
   parts.push(el("p", {class: "small-print muted", text: `Cada número sale de simular tu personaje con la pieza puesta, con el encantamiento de la tuya si le vale: ` +
     "si al cambiar pierdes índice de golpe o un bonus de conjunto, se nota. Se prueban en cada hueco las piezas que más pueden servirte, " +
     `a ojo por sus estadísticas: si buscas una en concreto, pruébala con «Cambiar». Diferencias de menos de ±${format.format(noise)} ${words.unit} pueden ser azar.`}));
@@ -804,45 +903,30 @@ async function runTalents() {
   try {
     // The bar: the builds to start from, then each round, each its share, filled as its simulations finish. The search
     // may stop before its last round: then the bar jumps to the end.
-    let text = "Preparando…", stage = 0, stageDone = 0, stageTotal = 1;
-    const step = () => progress("talents", stage + Math.min(1, stageDone / stageTotal), TALENT_ROUNDS + 1, text);
+    const stages = new Stages(TALENT_ROUNDS + 1);
+    let text = "Preparando…";
+    const step = () => progress("talents", stages.share, 1, text);
     step();
     await state.engine.start(status => { text = status; step(); });
     const base = await getBase(spec.base);
-    // Where to start from: the talents being simmed, WoWSims' default for the spec and its page's other builds.
     const own = S.talentString(S.talentPoints(trees, character.talents));
-    const builds = [{name: "tus talentos", talents: own}, {name: "la configuración por defecto de WoWSims", talents: base.raid.parties[0].players[0].talentsString},
-      ...(state.talents.builds[spec.base] ?? []).map(build => ({name: `la configuración «${BUILD_NAMES[build.name] ?? build.name}» de WoWSims`, talents: build.talents}))]
-      .map(build => ({...build, talents: S.talentString(S.talentPoints(trees, build.talents))}))
-      .filter((build, index, all) => index === 0 || (all.findIndex(other => other.talents === build.talents) === index &&
-        S.validTalents(trees, S.talentPoints(trees, build.talents))));
     // Each build sims with the rotation its talents pick (a fury warrior's arms build, with the arms rotation).
     const who = talents => target(talents === own ? character : S.withTalents(character, talents, state.data));
-    const rotation = who(own).spec.variant;
     const guard = TANK_GUARD[goal];
     const evaluate = async (talents, iterations, seed) => {
       const result = await simulate(requestFor(base, situation, {who: who(talents), iterations, seed}));
-      stageDone++;
+      stages.done++;
       step();
       if (result.error) throw new Error(result.error);
       const value = S.goalValue(result, goal) ?? {value: 0, margin: 0};
       return guard ? {...value, guard: guard.sign * (S.goalValue(result, guard.metric)?.value ?? 0)} : value;
     };
-    const search = await S.searchTalents({trees, builds, evaluate, better: S.GOALS[goal].better, screen: TALENT_SCREEN[goal],
-      confirm: TALENT_CONFIRM[goal], screenSeed: SEED, confirmSeed: CONFIRM_SEED, rounds: TALENT_ROUNDS, top: TALENT_CONFIRM_TOP,
-      guardSlack: guard?.slack ?? null,
-      sameRotation: points => who(S.talentString(points)).spec.variant === rotation,
-      onPhase: ({phase, round, count}) => {
-        if (phase === "builds") {
-          [stage, stageDone, stageTotal] = [0, 0, count];
-          text = count === 1 ? "Probando tus talentos…" : `Probando tus talentos y ${count - 1} configuraciones de WoWSims…`;
-        } else if (phase === "screen") {
-          [stage, stageDone, stageTotal] = [round, 0, count + TALENT_CONFIRM_TOP];
-          text = `Ronda ${round} (de ${TALENT_ROUNDS} como mucho): probando un punto más o menos en ${count - 1} talentos…`;
-        } else {
-          stageTotal = stageDone + count;
-          text = `Ronda ${round}: confirmando ${count === 1 ? "el mejor cambio" : `los ${count} mejores cambios`} con más combates…`;
-        }
+    const search = await S.searchTalents({trees, builds: talentBuilds(trees, base, spec.base, [{name: "tus talentos", talents: own}]), evaluate,
+      better: S.GOALS[goal].better, screen: TALENT_SCREEN[goal], confirm: TALENT_CONFIRM[goal], screenSeed: SEED, confirmSeed: CONFIRM_SEED,
+      rounds: TALENT_ROUNDS, top: TALENT_CONFIRM_TOP, guardSlack: guard?.slack ?? null, rotationOf: talents => who(talents).spec.variant,
+      onPhase: event => {
+        stages.hear(event, TALENT_CONFIRM_TOP);
+        text = capital(talentPhaseText(event));
         step();
       }});
     renderTalents({situation, goal, trees, own, search});
@@ -852,6 +936,16 @@ async function runTalents() {
   } finally {
     setBusy(false);
   }
+}
+
+/** The builds a talent search starts from: `first` (the search's own build first), then WoWSims' default for the spec
+ * and its page's other builds, each once and, but for those first, only if the game allows it. */
+function talentBuilds(trees, base, baseName, first) {
+  return [...first, {name: "la configuración por defecto de WoWSims", talents: base.raid.parties[0].players[0].talentsString},
+    ...(state.talents.builds[baseName] ?? []).map(build => ({name: `la configuración «${BUILD_NAMES[build.name] ?? build.name}» de WoWSims`, talents: build.talents}))]
+    .map(build => ({...build, talents: S.talentString(S.talentPoints(trees, build.talents))}))
+    .filter((build, index, all) => all.findIndex(other => other.talents === build.talents) === index &&
+      (index < first.length || S.validTalents(trees, S.talentPoints(trees, build.talents))));
 }
 
 const talentLink = talent => el("a", {class: "talent-name", href: SPELL_URL + talent.spellId, target: "_blank", rel: "noopener noreferrer", text: talentName(talent)});
@@ -871,10 +965,22 @@ function talentSheet(trees, before, after) {
   }));
 }
 
+/** The talents that change from one build to another, one per line, with the whole build folded under them. */
+function talentChangesNode(trees, before, after) {
+  const cls = S.CLASSES[state.character.classKey];
+  return el("div", {},
+    el("ul", {class: "talent-changes"}, ...S.talentChanges(trees, before, after).map(({tree, talent, from, to}) => {
+      const info = trees[tree][talent];
+      return el("li", {class: to > from ? "more" : "less"}, talentLink(info), el("span", {class: "muted", text: ` (${cls.trees[tree]})`}),
+        el("span", {class: "talent-rank", text: ` ${to}/${info.maxPoints}`}), el("span", {class: "talent-was", text: ` antes ${from}`}));
+    })),
+    el("details", {class: "more"}, el("summary", {text: "Ver todos los talentos"}), talentSheet(trees, before, after)));
+}
+
 // What a tank's search kept (TANK_GUARD), as the results word it.
 const GUARD_WORDS = {
-  tmi: {line: (from, to) => `Tu amenaza por segundo pasa de ${from} a ${to}: la búsqueda no deja que baje más de un 3 %.`, digits: 0},
-  tps: {line: (from, to) => `Tu peligro (TMI) pasa de ${from} a ${to}: la búsqueda no deja que suba más de un 5 %.`, digits: 1},
+  tmi: {line: (from, to) => `Tu amenaza por segundo pasa de ${from} a ${to}: la búsqueda no deja que baje más de un 3 %.`, digits: 0, name: "amenaza"},
+  tps: {line: (from, to) => `Tu peligro (TMI) pasa de ${from} a ${to}: la búsqueda no deja que suba más de un 5 %.`, digits: 1, name: "peligro"},
 };
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -891,14 +997,9 @@ function renderTalents({situation, goal, trees, own, search}) {
   const parts = [];
   if (search.talents !== own && gained > noise) {
     const change = mine.value ? ` (${percent1.format((search.value - mine.value) / mine.value)})` : "";
-    const apply = el("button", {class: "button secondary small needs-idle", type: "button", text: "Probar estos talentos en los pasos 2 y 3"});
-    apply.addEventListener("click", () => {
-      setChanges({talents: search.talents});
-      apply.disabled = true;
-      apply.classList.remove("needs-idle");
-      apply.textContent = "Puestos: pulsa calcular en el paso 2";
-      $("#step2").scrollIntoView({behavior: "smooth", block: "start"});
-    });
+    const apply = putButton("Probar estos talentos en los pasos 2 y 3", () => sameTalents(current().talents, search.talents),
+      () => setChanges({talents: search.talents}),
+      {onLabel: "Puestos: pulsa calcular en el paso 2", after: () => $("#step2").scrollIntoView({behavior: "smooth", block: "start"})});
     const guardFormat = guard && (GUARD_WORDS[goal].digits ? decimal1 : decimal0);
     parts.push(el("div", {class: "gear-summary"},
       el("p", {text: `Para «${situation.name}» ${words.summary(format.format(mine.value), format.format(search.value))}${change} ` +
@@ -936,6 +1037,151 @@ function renderTalents({situation, goal, trees, own, search}) {
   box.replaceChildren(...parts);
 }
 
+/** «Simúlame todo» (S.searchAll): the search over the whole game and the talent search, each on what the other found,
+ * while the talents change. Both confirm with the same fights, so every number compares with every other, and a tank
+ * keeps through all of them the guard of what it does now. «Parar» drops what waits and stops at the next simulation. */
+async function runAll() {
+  const feedback = $("#all-feedback");
+  feedback.textContent = "";
+  const character = current(), spec = state.spec;
+  const groups = new Set([...document.querySelectorAll("#all input[name=source]:checked")].map(input => input.value));
+  if (!groups.size) { feedback.textContent = "Marca al menos un sitio de donde sacar las piezas."; return; }
+  remember("sources", [...groups]);
+  const situation = S.SITUATIONS.find(s => s.id === $("#all-situation").value) ?? S.SITUATIONS[0];
+  const goal = spec.role === "tanque" ? $("#all-goal").value : "dps";
+  const guard = TANK_GUARD[goal], better = S.GOALS[goal].better;
+  const trees = state.talents.trees[character.classKey];
+  const own = S.talentString(S.talentPoints(trees, character.talents));
+  // What «Parar» marks: the simulations already running when it is pressed finish later, and say nothing then.
+  const run = state.stoppable = {stopped: false};
+  setBusy(true);
+  $("#all-stop").hidden = false;
+  $("#all-stop").disabled = false;
+  const started = performance.now();
+  const clock = () => {
+    const seconds = Math.round((performance.now() - started) / 1000);
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  };
+  try {
+    // The bar: each search its share (ALL_WEIGHTS), filled stage by stage; a search that is not needed is skipped over.
+    const whole = ALL_WEIGHTS.reduce((sum, weight) => sum + weight, 0);
+    let pass = 0, stages = new Stages(GAME_ROUNDS + 1), text = "Preparando…";
+    const step = () => progress("all", ALL_WEIGHTS.slice(0, pass).reduce((sum, weight) => sum + weight, 0) + ALL_WEIGHTS[pass] * stages.share, whole,
+      `${text} · ${clock()}`);
+    step();
+    await state.engine.start(status => { text = status; step(); });
+    const base = await getBase(spec.base);
+    // Each gear and build sims with the rotation they pick, as in steps 3 and 4.
+    const who = (gear, talents) => target(talents === own ? {...character, gear} : S.withTalents({...character, gear}, talents, state.data));
+    const evaluate = async (gear, talents, iterations, seed) => {
+      if (run.stopped) throw new Error(STOPPED);
+      const result = await simulate(requestFor(base, situation, {who: who(gear, talents), iterations, seed}));
+      if (run.stopped) throw new Error(STOPPED);
+      stages.done++;
+      step();
+      if (result.error) throw new Error(result.error);
+      const value = S.goalValue(result, goal) ?? {value: 0, margin: 0};
+      return guard ? {...value, guard: guard.sign * (S.goalValue(result, guard.metric)?.value ?? 0)} : value;
+    };
+    const candidates = S.gameCandidates(character, spec, state.data, {perSlot: GAME_PER_SLOT,
+      allowed: item => S.sourceGroups(item).some(group => groups.has(group))});
+    const confirm = GAME_CONFIRM[goal];
+    let start = null;
+    const found = await S.searchAll({gear: character.gear, talents: own, cycles: ALL_CYCLES,
+      gearSearch: async (gear, talents, cycle) => {
+        [pass, stages] = [2 * cycle - 2, new Stages(GAME_ROUNDS + 1)];
+        const name = cycle === 1 ? "Piezas" : "Piezas otra vez, con los talentos nuevos";
+        const search = await S.searchGear({character: {...character, gear}, data: state.data, candidates, better,
+          evaluate: (next, iterations, seed) => evaluate(next, talents, iterations, seed), screen: GAME_SCREEN[goal], confirm,
+          screenSeed: SEED, confirmSeed: CONFIRM_SEED, rounds: GAME_ROUNDS, guardSlack: guard?.slack ?? null, guardBase: start?.guard ?? null,
+          upgrades: cycle === 1 ? UPGRADES : 0,
+          onPhase: event => {
+            stages.hear(event, event.round === 1 && cycle === 1 ? 2 + UPGRADES : 2);
+            text = `${name}: ${gearPhaseText(event)}`;
+            step();
+          }});
+        start ??= search.worn;
+        return search;
+      },
+      talentSearch: (gear, talents, cycle) => {
+        [pass, stages] = [2 * cycle - 1, new Stages(TALENT_ROUNDS + 1)];
+        const name = cycle === 1 ? "Talentos" : "Talentos otra vez, con las piezas nuevas";
+        const first = talents === own ? [{name: "tus talentos", talents}] : [{name: "los talentos que ha encontrado", talents}, {name: "tus talentos", talents: own}];
+        return S.searchTalents({trees, builds: talentBuilds(trees, base, spec.base, first), better,
+          evaluate: (next, iterations, seed) => evaluate(gear, next, iterations, seed), screen: TALENT_SCREEN[goal], confirm,
+          screenSeed: SEED, confirmSeed: CONFIRM_SEED, rounds: TALENT_ROUNDS, top: TALENT_CONFIRM_TOP, guardSlack: guard?.slack ?? null,
+          guardBase: start?.guard ?? null, rotationOf: next => who(gear, next).spec.variant,
+          onPhase: event => {
+            stages.hear(event, TALENT_CONFIRM_TOP);
+            text = `${name}: ${talentPhaseText(event)}`;
+            step();
+          }});
+      }});
+    renderAll({situation, goal, character, trees, own, found, start});
+    progress("all", 1, 1, `Hecho en ${clock()}.`);
+  } catch (error) {
+    if (run.stopped) {
+      $("#all-progress").hidden = true;
+      feedback.textContent = "Has parado la búsqueda. Si la vuelves a empezar, lo que ya estaba simulado no se repite.";
+    } else {
+      feedback.textContent = `El simulador ha fallado: ${error.message}`;
+    }
+  } finally {
+    state.stoppable = null;
+    $("#all-stop").hidden = true;
+    setBusy(false);
+  }
+}
+
+/** What «Simúlame todo» found: the talents and pieces that change, how much they give together, the pieces that give
+ * most one by one, and how the search went. start is what the character does now ({value, margin, guard}). */
+function renderAll({situation, goal, character, trees, own, found, start}) {
+  const box = $("#all-results");
+  box.hidden = false;
+  const words = GOAL_WORDS[goal], better = S.GOALS[goal].better;
+  const format = words.digits ? decimal1 : decimal0;
+  const noise = words.digits ? Math.max(0.1, Math.round(start.margin * 10) / 10) : Math.max(1, Math.round(start.margin));
+  const end = found.passes.at(-1).search;
+  const pieces = changedNodes(found.gear, character.gear);
+  const talentsMoved = found.talents !== own;
+  const guard = TANK_GUARD[goal];
+  const parts = [];
+  if ((pieces.length || talentsMoved) && better * (end.value - start.value) > noise) {
+    const change = start.value ? ` (${percent1.format((end.value - start.value) / start.value)})` : "";
+    const apply = putButton("Probarlo todo en los pasos 2, 3 y 4", () => sameGear(current().gear, found.gear) && sameTalents(current().talents, found.talents),
+      () => setChanges({gear: found.gear, talents: found.talents}),
+      {onLabel: "Puesto: pulsa calcular en el paso 2", after: () => $("#step2").scrollIntoView({behavior: "smooth", block: "start"})});
+    const guardFormat = guard && (GUARD_WORDS[goal].digits ? decimal1 : decimal0);
+    parts.push(el("div", {class: "gear-summary"},
+      el("p", {text: `Para «${situation.name}» ${words.summary(format.format(start.value), format.format(end.value))}${change} con esto:`}),
+      pieces.length ? el("h4", {text: pieces.length === 1 ? "Una pieza" : `${pieces.length} piezas`}) : null,
+      pieces.length ? el("ul", {class: "swap-list"}, ...pieces) : null,
+      talentsMoved ? el("h4", {text: S.treePoints(own).join("/") === S.treePoints(found.talents).join("/")
+        ? `Talentos (siguen en ${S.treePoints(own).join("/")})` : `Talentos: de ${S.treePoints(own).join("/")} a ${S.treePoints(found.talents).join("/")}`}) : null,
+      talentsMoved ? talentChangesNode(trees, S.talentPoints(trees, own), S.talentPoints(trees, found.talents)) : null,
+      guard ? el("p", {class: "small-print", text: GUARD_WORDS[goal].line(guardFormat.format(guard.sign * start.guard), guardFormat.format(guard.sign * end.guard))}) : null,
+      el("div", {class: "row"}, apply)));
+  } else {
+    parts.push(el("p", {class: "gear-summary none", text: `Para «${situation.name}» ningún cambio de talentos ni de piezas de los que ha probado ${words.none}` +
+      `${guard ? (goal === "tmi" ? " sin perder amenaza" : " sin subir tu peligro") : ""}: lo que llevas es lo mejor que ha encontrado.`}));
+  }
+  parts.push(...upgradeList(found.passes[0].search, goal, noise, {ownTalents: talentsMoved}));
+  const passes = found.passes.map(({kind, cycle, search}) => {
+    const from = kind === "gear" ? search.worn.value : search.known[0].value;
+    const moved = kind === "gear" ? search.steps.length > 0 : search.talents !== search.known[0].talents;
+    const name = kind === "gear" ? (cycle === 1 ? "Piezas" : "Piezas otra vez, con los talentos nuevos") : (cycle === 1 ? "Talentos" : "Talentos otra vez, con las piezas nuevas");
+    return el("li", {class: "swap"}, el("div", {class: "swap-what", text: name}),
+      el("span", {class: `swap-gain ${moved ? "up" : "flat"}`, text: moved ? `de ${format.format(from)} a ${format.format(search.value)} ${words.unit}` : "sin cambios"}));
+  });
+  parts.push(el("details", {class: "more"}, el("summary", {text: "Cómo lo ha buscado"}),
+    el("p", {class: "small-print muted", text: "Primero las piezas con tus talentos, luego los talentos con esas piezas y, si los talentos cambian, otra vez las piezas y los talentos:"}),
+    el("ol", {class: "swap-list"}, ...passes)));
+  parts.push(el("p", {class: "small-print muted", text: "Todo se simula con los mismos combates, así que los números se pueden comparar entre sí. " +
+    `Solo cuenta lo que el simulador mide en esta situación, ${words.measured}: si quita un talento que usas para otras cosas, decide tú. ` +
+    `Diferencias de menos de ±${format.format(noise)} ${words.unit} pueden ser azar.`}));
+  box.replaceChildren(...parts);
+}
+
 async function init() {
   state.engine = new Engine();
   renderSituations();
@@ -943,8 +1189,14 @@ async function init() {
   $("#bags-text").value = recall("bags") ?? "";
   const where = recall("gearWhere") === "juego" ? "juego" : "bolsas";
   document.querySelector(`input[name=gear-where][value=${where}]`).checked = true;
+  // Step 3 and «Todo de una vez» share where the pieces may come from: each box goes with its twin.
   const sources = recall("sources");
-  if (Array.isArray(sources)) for (const input of document.querySelectorAll("#gear-game input[name=source]")) input.checked = sources.includes(input.value);
+  for (const input of document.querySelectorAll("input[name=source]")) {
+    if (Array.isArray(sources)) input.checked = sources.includes(input.value);
+    input.addEventListener("change", () => {
+      for (const twin of document.querySelectorAll(`input[name=source][value=${input.value}]`)) twin.checked = input.checked;
+    });
+  }
   for (const input of document.querySelectorAll("input[name=gear-where]")) {
     input.addEventListener("change", () => { remember("gearWhere", gearWhere()); renderGearWhere(); });
   }
@@ -954,6 +1206,12 @@ async function init() {
   $("#run").addEventListener("click", runDps);
   $("#gear-run").addEventListener("click", runGear);
   $("#talents-run").addEventListener("click", runTalents);
+  $("#all-run").addEventListener("click", runAll);
+  $("#all-stop").addEventListener("click", () => {
+    if (state.stoppable) state.stoppable.stopped = true;
+    state.engine.cancel(new Error(STOPPED));
+    $("#all-stop").disabled = true;
+  });
   $("#changes-undo").addEventListener("click", () => { closePicker(); setChanges({gear: state.character.gear, talents: state.character.talents}); });
   $("#picker-search").addEventListener("input", renderPicker);
   $("#picker-close").addEventListener("click", closePicker);
