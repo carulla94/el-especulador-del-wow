@@ -23,10 +23,33 @@ textarea:hover{border-color:#6f5c3c}
 .warnings li{padding:6px 10px;border-left:3px solid var(--gold);background:var(--surface-2);font-size:13px;max-width:90ch}
 .unsupported{padding:8px 12px;border-left:3px solid var(--red);background:var(--surface-2);font-size:14px;max-width:90ch}
 .gear-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 24px}
-.gear-list li{display:grid;grid-template-columns:118px minmax(0,1fr);gap:8px;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px;min-width:0}
+.gear-list li{display:grid;grid-template-columns:118px minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px;min-width:0}
 .gear-slot{color:var(--muted)}
-.gear-item{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gear-what{min-width:0}
+.gear-item{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gear-enchant{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* «Cambiar» on every slot: quiet until pointed at, so seventeen of them do not drown the gear. */
+.gear-list .button{border-color:transparent;color:var(--muted);font-weight:400}
+.gear-list .button:hover{border-color:var(--gold);color:var(--gold-bright)}
+/* A slot being tried with another piece: marked, with what the character wears there under it. */
+.gear-list li.changed{box-shadow:inset 3px 0 0 var(--gold);padding-left:8px;background:var(--surface-2)}
+.gear-before{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.changes{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:8px 12px;border-left:3px solid var(--gold);background:var(--surface-2);font-size:14px}
+.changes p{margin:0;max-width:78ch}
+
+/* «Cambiar»: the pieces for a slot, a search over them, and a link to each on Wowhead. */
+.picker{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2)}
+.picker-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.picker-head h4{font-size:15px;font-weight:600;color:var(--gold-bright)}
+.picker input[type=search]{width:100%}
+.picker-list{list-style:none;margin:0;padding:0;max-height:min(420px,60vh);overflow-y:auto;border-top:1px solid var(--line)}
+.picker-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;border-bottom:1px solid var(--line)}
+.pick{display:block;width:100%;min-width:0;text-align:left;background:none;border:0;padding:7px 6px;cursor:pointer;color:var(--text);font-size:14px}
+.pick:hover:not(:disabled){background:var(--surface)}
+.pick:disabled{cursor:default}
+.pick-details{display:block;font-size:12px;margin-top:2px}
+.pick-link{font-size:12px;color:var(--muted);padding:0 6px}
+.pick-link:hover{color:var(--gold-bright)}
 .item{text-decoration:none;color:var(--text)}
 .item:hover{text-decoration:underline}
 .q2{color:var(--uncommon)}.q3{color:var(--rare)}.q4{color:var(--epic)}.q5{color:var(--legendary)}
@@ -59,6 +82,7 @@ textarea:hover{border-color:#6f5c3c}
 .bar{height:10px;border-radius:2px;background:var(--chart-price);min-width:2px}
 .gear-results{display:flex;flex-direction:column;gap:12px}
 .gear-summary{padding:10px 14px;border-left:3px solid var(--green);background:var(--surface-2);font-size:14px;max-width:90ch}
+.gear-summary .button{white-space:normal;text-align:left}
 .gear-summary.none{border-left-color:var(--muted)}
 .swap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .swap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:baseline;padding:8px 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
@@ -70,22 +94,44 @@ textarea:hover{border-color:#6f5c3c}
 .swap-gain.flat{color:var(--muted)}
 details.more summary{cursor:pointer;color:var(--muted);font-size:13px}
 details.more[open] summary{margin-bottom:6px}
+details.more > p{margin:6px 0}
 .sim-credits{margin-top:4px}
+
+/* Step 2 with changes: how each number moved from what the character wears. */
+.delta{font-variant-numeric:tabular-nums;white-space:nowrap}
+.delta.up{color:var(--green)}
+.delta.down{color:var(--red)}
+.delta.flat{color:var(--muted)}
+.before-line{display:block;font-size:12px;font-weight:400}
+
+/* «¿Qué talentos me pongo?»: the build found, tree by tree, what changes in green (more points) or red (fewer). */
+.talent-sheet{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 20px;margin:10px 0}
+.talent-tree h4{font-size:14px;font-weight:600;margin-bottom:4px}
+.talent-tree ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font-size:13px}
+.talent-name{color:var(--text);text-decoration:none}
+.talent-name:hover{text-decoration:underline}
+.talent-rank{font-variant-numeric:tabular-nums}
+.talent-tree li.more .talent-rank{color:var(--green);font-weight:600}
+.talent-tree li.less .talent-rank{color:var(--red);font-weight:600}
+.talent-was{color:var(--muted);font-size:12px}
 
 @media (max-width:760px){
   .gear-list{grid-template-columns:minmax(0,1fr)}
   .bar-col{width:24%}
+  .talent-sheet{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:480px){
-  .gear-list li{grid-template-columns:96px minmax(0,1fr)}
+  .gear-list li{grid-template-columns:96px minmax(0,1fr) auto}
   .results-table th,.results-table td{padding:8px 6px}
 }
-/* A tank's four numbers do not fit side by side on a phone: one block per situation, each number on its own line. */
+/* A tank's four numbers, or the comparison's three, do not fit side by side on a phone: one block per situation, each
+   number on its own line. */
 @media (max-width:560px){
-  .results-table.tank,.results-table.tank tbody{display:block}
-  .results-table.tank thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-  .results-table.tank tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}
-  .results-table.tank th[scope=row]{display:block;min-width:0;padding:0 0 6px;border:0}
-  .results-table.tank td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:3px 0;border:0}
-  .results-table.tank td::before{content:attr(data-label);color:var(--muted);font-size:13px;text-align:left}
+  .results-table:is(.tank,.compare),.results-table:is(.tank,.compare) tbody{display:block}
+  .results-table:is(.tank,.compare) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .results-table:is(.tank,.compare) tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}
+  .results-table:is(.tank,.compare) th[scope=row]{display:block;min-width:0;padding:0 0 6px;border:0}
+  .results-table:is(.tank,.compare) td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:3px 0;border:0}
+  .results-table:is(.tank,.compare) td::before{content:attr(data-label);color:var(--muted);font-size:13px;text-align:left}
+  .results-table:is(.tank,.compare) td > span{text-align:right}
 }

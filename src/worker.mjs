@@ -14,7 +14,7 @@ const MAX_BODY = 16 * 1024 * 1024;
 const encoder = new TextEncoder();
 const stamp = () => new Date().toISOString();
 const SIMULATOR_ASSETS = new Set(["/simulador", "/simulador.html", "/simulador.js", "/simulador.css", "/simulador-core.js"]);
-const SIMULATOR_FILE = /^\/sim\/(?:motor\/(?:lib\.wasm\.gz|sim_worker\.js|version\.json|LICENSE\.txt)|datos\.json|variantes\.json|bases\/[a-z_]+\.json)$/;
+const SIMULATOR_FILE = /^\/sim\/(?:motor\/(?:lib\.wasm\.gz|sim_worker\.js|version\.json|LICENSE\.txt)|datos\.json|variantes\.json|talentos\.json|nombres\.json|bases\/[a-z_]+\.json)$/;
 
 export function json(data, status = 200, extra = {}) {
   return new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store", ...extra}});
